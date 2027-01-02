@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34390
 #   https://github.com/pingdotgg/t3code/pull/21163
 #   https://github.com/pingdotgg/t3code/pull/15941
 #   apps/mobile/src/features/widgets/ (SubscriptionUsage and AgentActivity widgets)
@@ -217,6 +218,22 @@ Feature: Home screen and lock screen widgets
   Scenario: Pooled accounts are labelled as pooled on the usage widget
     Given two Codex accounts are pooled
     Then the usage widget labels Codex as "2 accounts · pooled"
+
+  # Upstream #34390: a limit pooled over several accounts was one bar; it is split by account, each
+  # named without its e-mail address.
+  @backlog @mobile
+  Scenario: A pooled limit on the usage widget shows what each account has left
+    Given the Claude accounts "smol", with 71% of its session limit left, and "relay@example.com" are pooled
+    When the usage widget shows the Claude session limit
+    Then it shows what each account has left and what the next reset gives back
+    And "relay@example.com" is named by its initials
+
+  # Upstream #34390: each bar carries a mark for how much of its window has passed.
+  @backlog @mobile
+  Scenario: The usage widget shows whether a limit is being used faster than its window passes
+    Given half of Codex's weekly window has passed and 80% of its limit is used
+    When the usage widget shows that limit
+    Then it marks how much of the window has passed against how much of the limit is used
 
   @backlog @mobile
   Scenario: Usage is treated as out of date once a limit resets

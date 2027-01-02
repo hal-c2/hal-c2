@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37538
+#   https://github.com/pingdotgg/t3code/pull/37267
+#   https://github.com/pingdotgg/t3code/pull/37084
+#   https://github.com/pingdotgg/t3code/pull/34065
 #   https://github.com/pingdotgg/t3code/pull/35769
 #   https://github.com/pingdotgg/t3code/pull/35718
 #   https://github.com/pingdotgg/t3code/pull/25472
@@ -554,6 +558,13 @@ Feature: Worktrees and setup scripts
     Then the setup script stage is reported as failed
     And the agent still starts
 
+  # Upstream #37538: a finished setup script was still shown as running while the branch was being named.
+  @backlog @mc @shared
+  Scenario: A background setup script's stage ends when the script does
+    Given the setup script runs in the background and its worktree's branch is still being named
+    When the setup script exits with 0
+    Then the setup script stage is reported as done while the branch is still being named
+
   @mc
   Scenario: A worktree that cannot be created fails the setup
     Given the branch cannot be checked out into a new worktree
@@ -616,6 +627,15 @@ Feature: Worktrees and setup scripts
     And the thread no longer points at a worktree
     And the setup is reported as cancelled
 
+  # Upstream #37538: a writer model that never answered kept a new thread's agent from starting for three minutes.
+  @backlog @mc @shared @priority-high
+  Scenario: A branch name that does not come does not hold up the agent
+    Given the model that names branches does not answer
+    When the user sends the first message of a thread in a new worktree
+    Then the agent starts on the temporary branch after at most 20 seconds
+    And the user is told the branch was not renamed
+    And the branch is not renamed later under the running agent
+
   @mc
   Scenario: Setup cannot be cancelled once the agent is starting
     Given a thread's worktree setup has reached the agent stage
@@ -671,6 +691,15 @@ Feature: Worktrees and setup scripts
     Then the thread shows the worktree's base, branch and path with the stages
     And it reads "Worktree ready" once the agent starts
 
+  # Upstream #37084: the phone showed a label above the composer first and the setup card elsewhere a moment later.
+  # Upstream #37267: the setup shows its stages as pending from the start, so it does not grow.
+  @backlog @mobile
+  Scenario: The phone shows the worktree's setup in one place from the moment of sending
+    Given a new task on the phone is to run in a new worktree
+    When the user sends its first message
+    Then the setup is shown under the message before the environment has reported a stage
+    And the stages are filled in there, without the conversation moving, as the environment reports them
+
   @mc
   Scenario: Removing a worktree
     Given "feature/tax" has a worktree with no changes
@@ -688,6 +717,15 @@ Feature: Worktrees and setup scripts
     Given the "feature/tax" worktree has uncommitted changes
     When the user removes that worktree with force
     Then its folder is gone
+
+  # Upstream #34065: git-annex replaces a worktree's ".git" file with a symlink to its admin
+  # folder, and git then refuses to remove the worktree.
+  @mc @backlog @priority-low
+  Scenario: A worktree of a git-annex repository can be removed
+    Given "feature/tax" has a worktree whose ".git" git-annex replaced with a symlink
+    When the user removes that worktree
+    Then its folder is gone and git no longer lists it
+    But when it holds an untracked file the removal is refused and its annexed files still resolve
 
   # Upstream #15833: on Windows git can leave junctions behind after removing a worktree, and
   # they blocked making it again.

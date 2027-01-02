@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39246
+#   https://github.com/pingdotgg/t3code/pull/39453
+#   https://github.com/pingdotgg/t3code/pull/38348
+#   https://github.com/pingdotgg/t3code/pull/39605
+#   https://github.com/pingdotgg/t3code/pull/37826
+#   https://github.com/pingdotgg/t3code/pull/38262
+#   https://github.com/pingdotgg/t3code/pull/34844
+#   https://github.com/pingdotgg/t3code/pull/23354
 #   https://github.com/pingdotgg/t3code/pull/36323
 #   https://github.com/pingdotgg/t3code/pull/30631
 #   https://github.com/pingdotgg/t3code/pull/30539
@@ -211,6 +219,20 @@ Feature: Cursor
       | auto              | on     | on      |
       | full access       | off    | off     |
 
+  # Upstream #37826: a project's own Cursor settings are loaded only where the thread's access is unrestricted.
+  @backlog @priority-high
+  Scenario Outline: A project's own Cursor settings are loaded only in full access
+    Given the project's folder holds Cursor settings of its own
+    When a Cursor turn runs in <mode>
+    Then the project's Cursor settings are <loaded>
+
+    Examples:
+      | mode              | loaded   |
+      | approval required | left out |
+      | auto-accept edits | left out |
+      | auto              | left out |
+      | full access       | loaded   |
+
   Scenario: A Cursor sign-in that takes too long expires
     Given Cursor sign-in has been waiting for five minutes
     When the time runs out
@@ -251,12 +273,35 @@ Feature: Cursor
     When the user sends a message on that model with the long context, in a new thread or an existing one
     Then the turn runs in Max Mode instead of failing with "Invalid parameters"
 
+  # Upstream #39453: the SDK kept the model list it read first, so Max Mode was lost once Cursor changed
+  # the model, until a restart.
+  @backlog
+  Scenario Outline: A Max Mode choice keeps working after Cursor changes the model
+    Given the MC has run since before Cursor changed the variants of a model
+    And Cursor's current catalog runs that model's 1 million token window in Max Mode only
+    When <use> runs on that model with <window>
+    Then it is run <mode>
+
+    Examples:
+      | use             | window                       | mode             |
+      | a turn          | the 1 million token window   | in Max Mode      |
+      | a commit message | the 1 million token window  | in Max Mode      |
+      | a turn          | the 300,000 token window     | without Max Mode |
+
   # Upstream #19678: a model the account's catalog rejects is explained
   Scenario: A model the Cursor account does not offer says so
     Given a Cursor thread set to a model the account's catalog does not include
     When the turn fails because Cursor rejects the model
     Then the user is told the model must be one the Cursor account offers
     And the error does not suggest trying again
+
+  # Upstream #39246: a project that had run Cursor before refused the account's new models until a restart.
+  @backlog
+  Scenario: A model new to the Cursor account runs in a project that already ran Cursor
+    Given a thread in "shop" has run on Cursor
+    And the Cursor account has gained the model "composer-2.5" since
+    When the user starts a thread in "shop" on "composer-2.5"
+    Then the turn runs on "composer-2.5" without the MC restarting
 
   Scenario: An empty Cursor catalog is a warning
     Given Cursor returns no models
@@ -420,6 +465,24 @@ Feature: Cursor
     When Cursor ends a turn with a command still running
     Then the command it left running ends with the turn
 
+  # Upstream #38348: Cursor's background commands outlive the turn and wake the agent when they end.
+  # The passing scenario beside this one ends the command with the turn, as Cursor's SDK did.
+  @backlog @mc @shared
+  Scenario: A command Cursor leaves running wakes it when it ends
+    Given a Cursor turn ended with a build still running in the background
+    Then the thread is shown as waiting on the build
+    When the build ends
+    Then Cursor is woken with the build's exit code and where its output is
+    But the user's Stop ends the build without waking Cursor
+
+  # Upstream #38348: the wait tool was not available on Cursor, and is offered only where it works.
+  @backlog @mc
+  Scenario: Cursor can wait explicitly on a command it left running
+    Given a Cursor thread has a background command running
+    When the agent calls "hal_c2_background_wait" for that command
+    Then the thread stays Working until the command ends
+    And a provider that cannot wait on its background commands is not offered that tool
+
   # Upstream #21448: a read Cursor never reported back was closed as a successful read with no
   # output when the run finished normally, while the reply said the read failed.
   @priority-high
@@ -459,6 +522,7 @@ Feature: Cursor
     When a Cursor thread in auto-accept edits starts its first turn
     Then the turn fails saying Cursor cannot sandbox on Windows
 
+  # Upstream #34844: the retry also covers a sandbox the SDK refuses only when the prompt is sent, as on Windows.
   Scenario: Cursor text generation that its sandbox blocks is retried without the sandbox
     Given Cursor is picked for text generation
     And generating a title fails only because Cursor's sandbox blocks it
@@ -482,6 +546,14 @@ Feature: Cursor
     Given the project has skills and rules for Cursor
     When a Cursor turn starts in the project
     Then Cursor receives the project's skills and rules
+
+  # Upstream #39605: HAL-C2's instructions were added to every prompt again.
+  @backlog @mc
+  Scenario: Cursor is told HAL-C2's instructions only when they change
+    Given a Cursor thread whose first turn carried HAL-C2's instructions
+    When the user sends a second message
+    Then the prompt does not carry the instructions again
+    But they are sent again after the model changes, the conversation is compacted or rewound, or the turn that carried them failed
 
   # Upstream #15875. HAL-C2's own MCP server is added when the agent opens or resumes;
   # a send that named MCP servers replaced the user's, project's and plugins' ones.
@@ -786,8 +858,16 @@ Feature: Cursor
     Examples:
       | request                                  | reason                                                          |
       | an approval answer is sent to Cursor     | Cursor Agent SDK does not expose interactive approval requests. |
-      | the thread is rewound to an earlier turn | Cursor Agent SDK does not expose conversation rollback.         |
       | the thread is forked                     | Cursor Agent SDK does not expose native agent forks.            |
+
+  # Upstream #38262: Cursor threads could not be rewound; the same Cursor conversation is now moved back to where the kept turn ended.
+  @backlog @shared @priority-high
+  Scenario: Rewinding a Cursor thread continues the same Cursor conversation from the kept turn
+    Given a Cursor thread where the user taught it APPLE, then BANANA, then CHERRY in three turns
+    When the user rewinds the Cursor thread to its first turn and asks what it was taught
+    Then Cursor answers APPLE only
+    And Cursor is given HAL-C2's instructions again with that message
+    And a rewind Cursor could not carry out leaves the thread and its conversation as they were
 
   # CursorAgentSdk.ts: the protocol log keeps the shape of what was sent, not its secrets.
 
@@ -853,6 +933,15 @@ Feature: Cursor
     When the Cursor SDK rejects a write because its stream already closed
     Then the MC keeps running
     And other threads are unaffected
+
+  # Upstream #23354: the Cursor SDK gave up on a stalled request in a way nothing caught, and the
+  # whole server stopped with every provider's sessions.
+  @backlog @priority-high
+  Scenario: A Cursor request that stalls does not stop the MC
+    Given a Cursor turn is running beside a turn of another provider
+    When the Cursor SDK gives up on a request that stalled
+    Then the MC keeps running
+    And the other provider's turn goes on
 
   # Upstream #27703: when the Cursor SDK ended a run's request with a write still in flight, as after
   # an account ran out of usage, the rejected write took the whole server down.

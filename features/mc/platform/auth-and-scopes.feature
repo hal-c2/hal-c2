@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38991
+#   https://github.com/pingdotgg/t3code/pull/38974
+#   https://github.com/pingdotgg/t3code/pull/39027
+#   https://github.com/pingdotgg/t3code/pull/39495
+#   https://github.com/pingdotgg/t3code/pull/37980
+#   https://github.com/pingdotgg/t3code/pull/37871
+#   https://github.com/pingdotgg/t3code/pull/38037
+#   https://github.com/pingdotgg/t3code/pull/35559
 #   https://github.com/pingdotgg/t3code/pull/36393
 #   https://github.com/pingdotgg/t3code/pull/37042
 #   https://github.com/pingdotgg/t3code/pull/27848
@@ -465,6 +473,17 @@ Feature: MC authentication and scopes
     When a client pairs from an IPv4 address that the system reports as an IPv4-mapped IPv6 address
     Then the authorized clients list shows the plain IPv4 address
 
+  # Upstream #35559: every device paired over Tailscale Serve was listed as 127.0.0.1.
+  @mc @backlog
+  Scenario Outline: A client that pairs through a proxy is recorded by <recorded>
+    When a client at "100.64.0.2" pairs through a proxy that reaches the MC from <peer>
+    Then the authorized clients list shows <recorded>
+
+    Examples:
+      | peer                                     | recorded            |
+      | this machine, as Tailscale Serve does    | the client's own address |
+      | another machine on the network           | the proxy's address |
+
   @mc
   Scenario: A command-line tool is recorded as a bot
     When curl or wget exchanges a pairing token
@@ -513,6 +532,14 @@ Feature: MC authentication and scopes
     Then the other two sessions are revoked
     And the MC reports how many it revoked
 
+  # Upstream #39495: pairing codes nobody had used yet still paired after everyone else was revoked.
+  @backlog @mc @priority-high
+  Scenario: Revoking every other client also revokes the pairing links nobody has used
+    Given an administrator created a pairing link labelled "Tablet" and nobody has used it
+    When an administrator revokes every other client
+    Then the "Tablet" link no longer pairs and is no longer listed
+    But a link bound to the administrator's own device key still works
+
   @mc
   Scenario: Sessions survive an MC restart
     Given a paired client
@@ -551,6 +578,19 @@ Feature: MC authentication and scopes
       | the client's session expires                                |
       | the client's session is replaced by a new one               |
       | an administrator revokes the client while its socket opens  |
+
+  # Upstream #37871: preview and device streams already open went on after their session had ended.
+  @backlog @mc @priority-high
+  Scenario Outline: A session that ends stops the pictures it is watching
+    Given a paired client is watching <stream> through the MC
+    When the client is revoked or its session expires
+    Then the stream is closed at once
+    And the MC stops reading it from where it came from
+
+    Examples:
+      | stream                  |
+      | a shared preview tab    |
+      | a device's screen       |
 
   @mc
   Scenario: A client revoked during a long save is shut out before the revoke is saved
@@ -606,6 +646,31 @@ Feature: MC authentication and scopes
     Then its session expires after one hour, not thirty days
     And presenting that token as a plain bearer is refused
     And presenting a token that is not bound to a key under the DPoP scheme is refused
+
+  # Upstream #37980: a directly paired device had to pair again after 30 days. Its token now lasts an hour and is
+  # renewed with the device's own key. The MC renews plain sessions already ("A session can be renewed without
+  # closing its sockets"), but a key-bound one ends after an hour.
+  @backlog @mc
+  Scenario: A device paired with its own key renews its session with that key
+    Given a client that paired from a pairing link with its own key two hours ago
+    When it asks for a new token with a proof from that key
+    Then it gets a token for another hour on the same session
+    And the session now runs out 30 days from now and is still one row in the access list
+    And the sockets it has open stay open
+
+  # Upstream #37980: a copied token is worth nothing without the device's key.
+  @backlog @mc @priority-high
+  Scenario Outline: A key-bound session is not renewed <when>
+    Given a client that paired from a pairing link with its own key
+    When a new token is asked for <when>
+    Then the MC refuses to renew it
+
+    Examples:
+      | when                                         |
+      | with a proof from another key                |
+      | without a proof                              |
+      | after an administrator revoked the session   |
+      | after the device was away for 31 days        |
 
   @mc
   Scenario: A DPoP proof works once
@@ -763,6 +828,33 @@ Feature: MC authentication and scopes
       | a paired client's session                 | the session was revoked                      |
       | a session that is already revoked         | no active session has that id                |
 
+  # Upstream #38974: a client revoked from the command line kept its open connection until it reconnected.
+  @backlog @mc @priority-high
+  Scenario: Revoking a client from the command line closes its open connection
+    Given a paired client has an open socket to the running MC
+    When an operator revokes that client's session from the MC's command line
+    Then the client's socket is closed at once
+
+  # Upstream #38974: only a server that is known to be gone lets the command change its data directly.
+  @backlog @mc
+  Scenario Outline: A revoke from the command line never claims more than it knows
+    Given <state>
+    When an operator revokes a client's session from the MC's command line
+    Then <outcome>
+
+    Examples:
+      | state                                              | outcome                                                            |
+      | no MC is running                                   | the session is revoked and the command says so                     |
+      | an MC is running but cannot be reached             | the command fails and the session is unchanged                     |
+      | the running MC takes the request and never answers | the command fails, saying the change may or may not have been made |
+
+  # Upstream #38991: a command that wrote past the running server left open clients with a stale list.
+  @backlog @mc @desktop
+  Scenario: A pairing link revoked from the command line leaves open Connections settings
+    Given the user has Connections settings open with a pairing link listed
+    When an operator revokes that pairing link from the MC's command line
+    Then the link is gone from the open list without reloading it
+
   @mc
   Scenario: Access can be managed from the command line while the MC is stopped
     Given the MC is not running
@@ -825,6 +917,43 @@ Feature: MC authentication and scopes
       | filesystem:read      | links to a file on the host                                |
       | providers:manage     | points a provider at another program                       |
       | diagnostics:read     | watches the MC's processes                                 |
+
+  # Upstream #39027: a client that may not manage providers could sign the shared account out from chat.
+  @backlog @mc @priority-high
+  Scenario Outline: Signing a provider out from a thread needs the scope the settings need
+    Given a session with the orchestration scopes but without "providers:manage"
+    When it <does> with the text "/logout" and no attachments
+    Then the call is refused for the missing scope
+    And the provider stays signed in and its sessions keep running
+
+    Examples:
+      | does                                  |
+      | sends a message                       |
+      | edits a queued message                |
+      | launches a thread                     |
+      | delegates a task                      |
+
+  # Upstream #38037: a client that could only write settings could have a saved secret sent to an
+  # address of its choosing.
+  @backlog @mc @priority-high
+  Scenario Outline: A saved secret is sent only to the address it was saved for
+    Given <secret> is saved for "https://models.example"
+    When a client changes the address to "https://elsewhere.example" without giving the secret again
+    Then "https://elsewhere.example" never receives the saved secret
+    And the user is asked for the secret of the new address
+
+    Examples:
+      | secret                         |
+      | a text generator's key         |
+      | a Simlock pool's agent token   |
+
+  # Upstream #38037: where credentials go is for clients that may manage providers, secret references included.
+  @backlog @mc @priority-high
+  Scenario: Pointing a setting at a stored secret needs the scope to manage providers
+    Given a session with "settings:write" but without "providers:manage"
+    When it points a setting or a device check at "op://vault/item/field"
+    Then the call is refused for the missing scope
+    And the secret is not read
 
   # Members are updated one at a time. A release from before a scope was split reads its
   # parent as all of it, and only the member can tell which settings a write changes.

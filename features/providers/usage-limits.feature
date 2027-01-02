@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/36897
 #   https://github.com/pingdotgg/t3code/pull/36561
 #   https://github.com/pingdotgg/t3code/pull/36238
 #   https://github.com/pingdotgg/t3code/pull/34506
@@ -477,6 +478,14 @@ Feature: Subscription limits
     Given OpenCode runs on an external server
     When the MC checks limits
     Then OpenCode's limits are reported as not available
+
+  # Upstream #36897: an OpenCode workspace with nothing to meter was listed as having reported no limits.
+  @backlog @mc @shared @plugin-opencode @priority-low
+  Scenario: An OpenCode workspace with no subscription and no budget is left out of the limits
+    Given OpenCode is signed in to a workspace that has neither a subscription with limits nor a spending budget
+    When the user opens the limits
+    Then OpenCode is not listed as reporting no limits
+    And it is listed once the workspace sets a budget
 
   @desktop @mobile @backlog-mobile
   Scenario: The same account on two environments counts once

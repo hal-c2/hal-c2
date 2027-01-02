@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39157
+#   https://github.com/pingdotgg/t3code/pull/38224
+#   https://github.com/pingdotgg/t3code/pull/39552
+#   https://github.com/pingdotgg/t3code/pull/33336
+#   https://github.com/pingdotgg/t3code/pull/34380
+#   https://github.com/pingdotgg/t3code/pull/32648
+#   https://github.com/pingdotgg/t3code/pull/32376
+#   https://github.com/pingdotgg/t3code/pull/35761
+#   https://github.com/pingdotgg/t3code/pull/32960
 #   https://github.com/pingdotgg/t3code/pull/31780
 #   https://github.com/pingdotgg/t3code/pull/36912
 #   https://github.com/pingdotgg/t3code/pull/30625
@@ -43,6 +52,15 @@ Feature: Dictating to an environment
     When a client streams a recording to "Build box"
     Then "Build box" returns the text as it is recognised
     And cancelling the stream stops the transcription and keeps nothing of it
+
+  # Upstream #34380: a machine too slow to transcribe during the recording had no way to do it afterwards.
+  @backlog @desktop
+  Scenario: Transcribing while the user speaks can be turned off
+    Given the chosen transcription model can transcribe while the user speaks
+    Then doing so is on until the user turns it off in the voice settings
+    When the user turns it off and dictates
+    Then the recording is transcribed with the same model only once the user stops
+    And with a model that cannot transcribe while the user speaks the setting cannot be changed, and says why
 
   # Upstream #30625: models are pinned by digest; changing models needs settings-write access.
   @backlog @mc
@@ -102,6 +120,37 @@ Feature: Dictating to an environment
     When the user presses the composer's microphone
     Then the user is not asked where to transcribe
     And dictating into a review comment never leaves the comment to suggest setup
+
+  # Upstream #32648: macOS does not report a letter let go while Command is held, so a held
+  # dictation shortcut kept recording after the user let go.
+  @backlog @desktop @priority-high
+  Scenario Outline: Letting go of <key> ends a recording held with the dictation shortcut
+    Given the dictation shortcut is mod+shift+d and records while it is held
+    And the user is holding it
+    When the user lets go of <key>
+    Then the recording stops and is transcribed
+    And letting go of a key that is not part of the shortcut does not stop it
+
+    Examples:
+      | key   |
+      | d     |
+      | shift |
+      | mod   |
+
+  # Upstream #32376: after PipeWire or PulseAudio restarted, voice input found no microphone until
+  # the whole app was restarted.
+  @backlog @desktop
+  Scenario Outline: The microphone works again after Linux's sound service restarts
+    Given the desktop is open on Linux and its microphone has worked
+    And the sound service restarted
+    When the user <records>
+    Then the microphone records without restarting the app
+    But a microphone the user denied still says it was denied
+
+    Examples:
+      | records                                |
+      | dictates in the composer               |
+      | tests the microphone in Settings       |
 
   # Upstream #32035: first-run setup offered an English-only model to someone dictating in German.
   @backlog @desktop
@@ -206,6 +255,15 @@ Feature: Dictating to an environment
     And download one, following its progress or cancelling it
     And make an installed one the model "Build box" uses
 
+  # Upstream #39157: cancelling a download could still switch dictation to the cancelled model.
+  @backlog @mc @desktop @mobile
+  Scenario: Cancelling a model's download keeps the model in use
+    Given "Build box" transcribes with the installed model "Parakeet"
+    And the user is downloading the model "Voxtral" on "Build box"
+    When the user cancels the download
+    Then "Build box" still transcribes with "Parakeet"
+    And "Voxtral" can be downloaded again
+
   # Upstream #32045: finding the smallest, fastest or most accurate model meant reading the list.
   @backlog @desktop
   Scenario Outline: The desktop sorts an environment's transcription models by <order>
@@ -220,6 +278,18 @@ Feature: Dictating to an environment
       | download size                 | the smallest model                       |
       | speed                         | the fastest model                        |
       | accuracy in German            | the model with the lowest German errors  |
+
+  # Upstream #33336: the same five models were recommended whatever language the user spoke and wherever
+  # the environment transcribed.
+  @backlog @desktop
+  Scenario: Transcription models are recommended for the user's languages
+    Given "Build box" transcribes on its CPU
+    When the user looks at the transcription models of "Build box" for English and German
+    Then up to three are suggested: a Recommended one, a Faster one and a More accurate one
+    And each has been measured in both English and German
+    And their speeds are compared as on a CPU
+    And first-run setup suggests the same Recommended model
+    But with all languages shown nothing is recommended
 
   # Upstream #32045: "Downloaded only" combines with search and the language filter, and keeps the
   # transcript of a model test.
@@ -274,6 +344,14 @@ Feature: Dictating to an environment
     Then recording falls through to "Built-in Mic" instead of failing
     And a newly plugged-in microphone is added below System default without changing the active microphone
 
+  # Upstream #39552: an older, slower look at the devices put an unplugged microphone back in the
+  # list.
+  @backlog @desktop @priority-low
+  Scenario: The microphones offered are the ones connected now
+    Given the user is choosing a microphone in the voice setup
+    When "Desk Mic" is unplugged and "USB Mic" plugged in while the list is still being read
+    Then the list offers "USB Mic" and not "Desk Mic", whichever reading ends last
+
   # Upstream #33140: the cleanup instruction editor appears only when Custom is chosen and starts
   # from the built-in cleanup prompt.
   @backlog @desktop
@@ -311,6 +389,58 @@ Feature: Dictating to an environment
     And presses Escape inside a separate citation comment box or preview annotation editor
     Then the composer recording is not cancelled
     And when dictation finishes, the transcript is inserted without discarding the draft edits or splitting emoji surrogate pairs
+
+  # Upstream #38224: after a recording with no speech the composer had no caret.
+  @backlog @desktop
+  Scenario Outline: The keyboard is back where it was when dictation ends
+    Given the caret was in the middle of the draft when the user started dictating
+    And <since then>
+    When dictation ends saying no speech was heard
+    Then <typing>
+
+    Examples:
+      | since then                          | typing                                   |
+      | the user touched nothing else       | typing goes on at the caret in the draft |
+      | the user moved to the thread search | typing stays in the thread search        |
+
+  # Upstream #35761: switching threads while dictating cancelled the recording; it now goes on and its words land in the thread it began in.
+  @desktop @backlog
+  Scenario: Dictation goes on into its own thread while the user looks at another
+    Given the user is dictating into the draft of "Alpha"
+    When the user opens "Beta"
+    Then the recording goes on, and the window says "Alpha" is being dictated to and for how long
+    When the user finishes the recording from there
+    Then the transcript is added to the draft of "Alpha"
+    And the draft of "Beta" is unchanged
+
+  # Upstream #35761: a recording out of sight can be finished, cancelled or returned to, from the keyboard too.
+  @desktop @backlog
+  Scenario Outline: A recording whose thread is out of sight is still in the user's hands
+    Given the user is dictating into the draft of "Alpha" and has <gone elsewhere>
+    Then the user can go back to "Alpha", finish the recording or cancel it, with the pointer or the keyboard
+    And going back to "Alpha" does not restart the recording or its elapsed time
+
+    Examples:
+      | gone elsewhere     |
+      | opened "Beta"      |
+      | opened Settings    |
+      | opened Usage       |
+
+  # Upstream #35761: answers to a question live only in the composer, so dictating one still ends with it.
+  @desktop @backlog @priority-low
+  Scenario: Leaving a question being answered by voice cancels the recording
+    Given the user is dictating an answer to the agent's question in "Alpha"
+    When the user opens "Beta"
+    Then the recording is cancelled and nothing is added to either draft
+
+  # Upstream #32960: a long live transcript stayed on its first lines while new words landed out of sight.
+  @backlog @desktop
+  Scenario: The live transcript keeps the newest words in view
+    Given the user is dictating and the live transcript no longer fits in the space it has
+    When the user says more
+    Then the newest words of the transcript are in view
+    When the user scrolls back to reread and says more
+    Then the transcript stays where the user scrolled it
 
   # Upstream #31780: dictionary spellings apply next to Chinese and Japanese text.
   @backlog @mc @shared

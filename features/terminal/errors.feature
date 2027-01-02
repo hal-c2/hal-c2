@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37088
 #   https://github.com/pingdotgg/t3code/pull/35849
 #   packages/contracts/src/terminal.ts (TerminalCwdError, TerminalSessionLookupError, TerminalNotRunningError, TerminalHistoryError)
 #   apps/server-ex/lib/hal_c2/terminal.ex (check_cwd, lookup_error, not_running_error, start_shell failures, closed-race handling)
@@ -228,6 +229,15 @@ Feature: Terminal failures
       Then the drawer does not stay open with a dead terminal
       When the user shows the terminal again and the MC accepts
       Then the terminal opens and the drawer shows it
+
+    # Upstream #37088: a shell the machine could not start left a blank terminal, also after the drawer was opened again.
+    @backlog @mc @shared
+    Scenario: A terminal whose shell could not be started says why to every client that shows it
+      Given the machine could not start the shell of a terminal
+      When a client shows that terminal, for the first time or again after hiding it
+      Then the terminal shows why the shell did not start and that a new terminal can be opened
+      When the shell is started successfully
+      Then the reason is no longer shown
 
     @desktop
     Scenario Outline: A terminal that fails to start leaves the existing terminal as it was

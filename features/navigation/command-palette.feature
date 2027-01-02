@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31174
+#   https://github.com/pingdotgg/t3code/pull/37315
 #   https://github.com/pingdotgg/t3code/pull/31894
 #   https://github.com/pingdotgg/t3code/pull/33109
 #   https://github.com/pingdotgg/t3code/pull/32242
@@ -211,6 +213,14 @@ Feature: Command palette
       When the user searches the palette for "checkout"
       Then "Fix checkout" and "Checkout fork" are listed and "Checkout tests" is not
       And "Checkout tests" is not among the recent threads either
+
+    # Upstream #37315: a task delegated to another machine was hidden in the thread list but offered by the palette.
+    @backlog @desktop @mobile
+    Scenario: A task delegated to another machine is not offered beside its parent
+      Given "Fix checkout" on "laptop" delegated the task "Checkout tests" to "server"
+      When the user searches the palette for "checkout"
+      Then "Fix checkout" is listed and "Checkout tests" is not
+      But once "Fix checkout" is archived "Checkout tests" is listed
 
     # Upstream #24343: palette rows say why they matched ("Branch: …", "PR: #…").
     @desktop @mobile @backlog-mobile
@@ -456,6 +466,15 @@ Feature: Command palette
       When the palette shows the "New thread in..." submenu
       Then "shop" is listed first, tagged "Current"
       And "web" follows, then the other projects
+
+    # Upstream #31174: the number shortcuts kept the order from before the user typed, so a filtered row had the wrong number or none.
+    @backlog @desktop
+    Scenario: Number shortcuts follow the projects left after typing
+      Given the palette shows the "New thread in..." submenu with 14 projects, "charlie" the last of them
+      When the user types "ch" and only "charlie" is left
+      Then "charlie" has the first number shortcut, and using it starts a thread there
+      When the user clears what they typed
+      Then the projects have the numbers they opened with
 
     @desktop
     Scenario: A command that fails says so

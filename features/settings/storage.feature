@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39202
+#   https://github.com/pingdotgg/t3code/pull/39017
+#   https://github.com/pingdotgg/t3code/pull/34967
+#   https://github.com/pingdotgg/t3code/pull/38174
+#   https://github.com/pingdotgg/t3code/pull/34065
 #   https://github.com/pingdotgg/t3code/pull/35941
 #   https://github.com/pingdotgg/t3code/pull/25735
 #   https://github.com/pingdotgg/t3code/pull/36369
@@ -388,6 +393,22 @@ Feature: Storage cleanup
         | deleting merged worktrees    |
         | deleting unchanged worktrees |
 
+    # Upstream #34967: a clean worktree on no branch was always kept, so those piled up.
+    @backlog @mc
+    Scenario Outline: A worktree on no branch is removed only when nothing in it would be lost
+      Given the user turned on deleting unchanged worktrees
+      And an idle thread's worktree is on a detached commit and <state>
+      When the MC sweeps storage
+      Then the worktree is <outcome>
+
+      Examples:
+        | state                                                     | outcome |
+        | clean, with every commit on a local or remote branch      | removed |
+        | clean, with a commit that is on no branch                 | kept    |
+        | in the middle of a rebase                                 | kept    |
+        | in the middle of a merge with edits git set aside         | kept    |
+        | in the middle of a bisect                                 | kept    |
+
     @mc @priority-high
     Scenario Outline: A worktree whose pull request was squash merged is removed only at the merged head
       Given the user turned on deleting merged worktrees
@@ -470,6 +491,26 @@ Feature: Storage cleanup
         | the remote says its default is "trunk" and the worktree's commits are on "trunk"     | is removed |
         | the remote says its default is "trunk" and the worktree's commits are only on "main" | is kept    |
         | the remote cannot be asked for its default branch                                    | is kept    |
+
+    # Upstream #39202: every worktree repeated the same failing fetch and only a generic git failure was given.
+    @backlog @mc
+    Scenario: A broken git ref is named in the report and fetched only once a sweep
+      Given two archived threads have worktrees of a repository with a broken local ref
+      When the MC sweeps storage
+      Then the repository's default branch is fetched once
+      And both worktrees are kept
+      And the report's reason for each says git found a broken local ref
+
+    # Upstream #38174: the fetch before the merge check was given up after 30 seconds, leaving a partial
+    # pack each hour, and the worktree was never checked.
+    @mc @backlog
+    Scenario: Cleanup waits for a slow fetch of the default branch
+      Given the user turned on deleting merged worktrees
+      And fetching the default branch takes two minutes
+      When the MC sweeps storage
+      Then the fetch is left to finish, for up to five minutes
+      And the merged worktree is removed
+      And no partial pack is left and git's own garbage collection is not started
 
     @mc @priority-high
     Scenario: An untracked file the repository's status settings hide still keeps the worktree
@@ -647,6 +688,15 @@ Feature: Storage cleanup
         | a linked git worktree | No thread uses this worktree                                |
         | a plain folder        | No thread uses this folder, and it isn't a git worktree     |
 
+    # Upstream #39017: the report kept the size a folder had when it was first measured.
+    @backlog @mc
+    Scenario: Delete now measures a kept worktree again
+      Given the last report lists an unused worktree as kept with a size of 8 MB
+      And a build file of 8 MB has since been removed from it
+      When the user chooses Delete now
+      Then the report lists the worktree with its smaller size
+      But a worktree that cannot be measured this time keeps the size it had
+
     @mc
     Scenario Outline: A folder in the managed worktrees is not reported as unused
       Given a folder in the MC's worktrees directory that <situation>
@@ -670,6 +720,16 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the report lists "replay/1376" as an unused git worktree
       And the folder "replay" is not reported as a plain folder
+
+    # Upstream #34065: cleanup kept every git-annex worktree as "not a linked worktree" and the
+    # unused folder report left them out, so they piled up unseen.
+    @mc @backlog @priority-low
+    Scenario: Cleanup and the unused folder report recognise git-annex worktrees
+      Given git-annex replaced the ".git" of two worktrees with symlinks
+      And one is due for cleanup and no thread uses the other
+      When the MC sweeps storage
+      Then the one that is due is removed
+      And the other is listed as an unused git worktree
 
     @mc
     Scenario: Unused worktree folders are listed ahead of the threads' results

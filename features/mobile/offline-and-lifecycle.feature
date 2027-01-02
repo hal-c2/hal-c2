@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37508
+#   https://github.com/pingdotgg/t3code/pull/37725
+#   https://github.com/pingdotgg/t3code/pull/37076
+#   https://github.com/pingdotgg/t3code/pull/38031
+#   https://github.com/pingdotgg/t3code/pull/37767
+#   https://github.com/pingdotgg/t3code/pull/37267
 #   https://github.com/pingdotgg/t3code/pull/35683
 #   https://github.com/pingdotgg/t3code/pull/32330
 #   https://github.com/pingdotgg/t3code/pull/21527
@@ -295,6 +301,20 @@ Feature: Staying useful through backgrounding and bad connections
       | the phone has no messages of "Fix checkout" yet        | Loading messages...  |
       | the phone shows cached messages while it catches up    | Syncing messages...  |
 
+  # Upstream #37076: a syncing label came and went above the composer on every thread opened, and
+  # moved the composer each time.
+  @backlog @mobile
+  Scenario Outline: Opening a thread that catches up <how> does not move the composer
+    Given the phone shows cached messages of "Fix checkout"
+    When the user opens "Fix checkout" and it catches up <how>
+    Then the composer stays where it is
+    And <label>
+
+    Examples:
+      | how     | label                                                                     |
+      | slowly  | the thread's header says it is syncing, then names the thread's place again |
+      | at once | nothing says it is syncing                                                |
+
   @mobile
   Scenario: The thread's status says when the agent is compacting the conversation
     Given the agent is compacting the conversation of "Fix checkout"
@@ -307,6 +327,12 @@ Feature: Staying useful through backgrounding and bad connections
     Then the status reads "Setting up worktree…"
     When the task is not using a new worktree
     Then the status reads "Starting…"
+
+  # Upstream #37267: a thread the phone had just created flashed that it was syncing messages.
+  @backlog @mobile @priority-low
+  Scenario: A thread the phone is creating does not say it is syncing messages
+    When the user sends the first message of a new task
+    Then the thread's status never reads "Syncing messages..." while the environment creates the thread
 
   # Upstream #25477: a new thread read before its creation landed was marked unavailable.
   @backlog @mobile
@@ -333,6 +359,29 @@ Feature: Staying useful through backgrounding and bad connections
     When the agent asks the user to approve a command
     Then the working status is not shown while the approval waits
 
+  # Upstream #37508: the conversation slid up and down at each turn's start and end and at each short reconnect.
+  @backlog @mobile
+  Scenario Outline: The conversation on the phone stays where it is when <change>
+    Given the user is reading the end of "Fix checkout" on the phone
+    When <change>
+    Then the messages already shown do not move
+    And <status>
+
+    Examples:
+      | change                                  | status                                                                     |
+      | a turn starts                           | how long it has been working is shown below the message that started it    |
+      | the turn ends                           | the same line says how long it worked                                      |
+      | the connection drops and retries itself | the thread's header says it is reconnecting                                |
+      | the conversation is being compacted     | the conversation says so once, where the notice of the compaction will be  |
+
+  # Upstream #37508: a connection that needs the user keeps its notice above the composer.
+  @backlog @mobile
+  Scenario: A connection the user has to mend is shown where it can be tapped
+    Given the phone is offline or "My MacBook" refuses the connection
+    When the user is in "Fix checkout"
+    Then a notice beside the composer says so
+    And tapping the notice tries to connect again
+
   @backlog @mobile
   Scenario: The thread's status leads to the subagents and the queue
     Given an agent is working in "Fix checkout" with two subagents and three queued messages
@@ -351,6 +400,16 @@ Feature: Staying useful through backgrounding and bad connections
     When the user chooses Stop
     Then the subagent is stopped
     And the draft in "Fix checkout" is kept
+
+  # Upstream #37767: background work is a line at the end of the conversation, where a row above the composer used to push the feed up and down.
+  @mobile @backlog @priority-low
+  Scenario: Background work starting or ending does not move the conversation
+    Given the user is reading the end of "Fix checkout" on the phone
+    When the agent leaves the command "sleep 120" running in the background
+    Then the conversation ends with a line naming the command and offering Stop, above the composer
+    And what the user was reading stays where it was
+    When the command ends
+    Then the line goes away and what the user was reading stays where it was
 
   # Upstream #21395: a stop the user may not make, or that fails, says so and can be retried.
   @mobile
@@ -424,6 +483,15 @@ Feature: Staying useful through backgrounding and bad connections
     When the user sends "first" and then "second" in "Fix checkout"
     And "My MacBook" becomes reachable
     Then "first" is sent before "second"
+
+  # Upstream #37725: one thread's slow send held back the waiting messages of every other thread.
+  @backlog @mobile
+  Scenario: A slow message in one thread does not hold back the others
+    Given messages are waiting to send in "Fix checkout" and "Update README"
+    And the message in "Fix checkout" has a large video that is still uploading
+    When "My MacBook" becomes reachable
+    Then the message in "Update README" is sent without waiting for the video
+    And later messages in "Fix checkout" still wait for the one with the video
 
   # Upstream #23467: messages queued offline stay at the bottom of the thread, marked pending,
   # and the thread stays selected in the sidebar.
@@ -581,6 +649,15 @@ Feature: Staying useful through backgrounding and bad connections
     When the user reopens the task
     Then the extra text and attachments are in the new task editor
     And the thread's own draft is empty
+
+  # Upstream #38031: an image pasted into the failed task's thread while it was being reopened was lost.
+  @backlog @mobile @priority-high
+  Scenario: An image still being prepared while a failed task reopens comes along
+    Given the environment refused the task "Add search"
+    And the user pasted an image into its thread that is still being prepared
+    When the user reopens the task and the image is ready a moment later
+    Then the image is in the new task editor
+    And none is left behind in the thread's own draft
 
   @backlog @mobile @priority-high
   Scenario: A reopened task with too many attachments keeps every file

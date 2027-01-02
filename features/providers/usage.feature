@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39435
+#   https://github.com/pingdotgg/t3code/pull/28111
+#   https://github.com/pingdotgg/t3code/pull/38158
+#   https://github.com/pingdotgg/t3code/pull/38567
+#   https://github.com/pingdotgg/t3code/pull/32219
 #   https://github.com/pingdotgg/t3code/pull/25711
 #   https://github.com/pingdotgg/t3code/pull/36367
 #   https://github.com/pingdotgg/t3code/pull/36727
@@ -405,6 +410,32 @@ Feature: Usage
     When the user opens Usage
     Then last week's totals still include it
 
+  # Upstream #28111: how long the usage history is kept can be set, past the 30 days the Claude CLI keeps its own.
+  @mc @backlog @priority-low
+  Scenario Outline: The operator chooses how long usage history is kept
+    Given the environment's settings keep usage history for <kept>
+    And a transcript counted <age> ago has since been deleted by the CLI
+    When the usage of that day is asked for
+    Then that transcript <counted>
+
+    Examples:
+      | kept          | age      | counted           |
+      | 365 days      | 200 days | still counts      |
+      | unlimited     | 3 years  | still counts      |
+      | 30 days       | 60 days  | no longer counts  |
+
+  # Upstream #28111: nothing is deleted while the settings cannot be read or have just been widened.
+  @mc @backlog @priority-low
+  Scenario Outline: Usage history is not deleted on a setting the MC cannot rely on
+    Given the MC keeps a year of usage history
+    When <happens>
+    Then the history already kept is still there
+
+    Examples:
+      | happens                                                                        |
+      | the settings file cannot be read                                               |
+      | a scan begun under a shorter setting ends after the user chose a longer one    |
+
   # Upstream #13599: Claude's fast mode bills at a multiple of the standard rate.
   @mc @plugin-claude @priority-low
   Scenario: A Claude request in fast mode is priced at the fast rate
@@ -450,6 +481,18 @@ Feature: Usage
     Given Antigravity has local session history
     When the user opens Usage
     Then Antigravity's tokens are counted
+
+  # Upstream #39435: Antigravity's own index of conversations was read as a broken conversation.
+  @mc @plugin-antigravity @backlog @priority-low
+  Scenario Outline: Antigravity's history is called incomplete only when a conversation cannot be read
+    Given Antigravity's history holds <file> beside its conversations
+    When the user opens Usage
+    Then Antigravity's usage is <shown>
+
+    Examples:
+      | file                                  | shown                                            |
+      | its index of conversation summaries   | shown with no warning                            |
+      | a conversation that cannot be read    | shown with a warning that some could not be read |
 
   # Upstream #17769: usage reads each Antigravity instance's own data directory.
   @mc @plugin-antigravity @backlog @priority-low
@@ -648,6 +691,22 @@ Feature: Usage
     Then the preview model's tokens and cost count under "claude-opus-5-5" at that model's price
     And clearing the mapping lists the preview model on its own row again
 
+  # Upstream #32219: usage mapped onto a Pi, Cursor or Antigravity model had no price, because those
+  # providers show a name the price list does not know.
+  @mc @backlog @priority-low
+  Scenario Outline: Usage mapped onto a <provider> model is priced as that model
+    Given the model prices map "example-preview" to the <provider> model "<shown>"
+    And the price list knows that model as "<priced>"
+    When usage is summed
+    Then the preview model's tokens are priced at the rate of "<priced>"
+    And none of them count as unpriced
+
+    Examples:
+      | provider    | shown                       | priced                 |
+      | Pi          | anthropic/claude-opus-4-6   | claude-opus-4-6        |
+      | Cursor      | gpt-5.1-codex-high          | gpt-5.1-codex          |
+      | Antigravity | gemini-3-flash-preview-high | gemini-3-flash-preview |
+
   # Upstream #23963: model price mappings that would loop are rejected before saving.
   @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Model price mappings that loop cannot be saved
@@ -745,6 +804,15 @@ Feature: Usage
     When the user opens Usage
     Then other providers' usage totals appear right away while Muse refreshes in the background
 
+  # Upstream #38158: mise's stand-in for a Muse that was never installed began downloading it at every
+  # look at Usage, and the downloads cut short stayed on disk.
+  @backlog @mc @plugin-muse @priority-low
+  Scenario: Opening Usage never downloads Muse
+    Given "muse" on the PATH is a mise shim for a Muse that is not installed
+    When the user opens Usage twice
+    Then mise downloads nothing and leaves no partial download behind
+    And the other providers' usage is shown
+
   # Upstream #30683: OpenCode Go usage dropped its providerID and fell back to wrong bare-model rates.
   @mc @plugin-opencode
   Scenario: OpenCode Go usage is priced from opencode_go rates
@@ -822,6 +890,15 @@ Feature: Usage
     Given Cursor is signed in with Cursor account usage enabled and the user belongs to a Cursor team
     When the MC syncs Cursor account usage history
     Then team usage events are discovered and merged with personal usage events without duplicating entries
+
+  # Upstream #38567: the history of a busy Cursor account was read in one piece, timed out and was thrown away every time.
+  @backlog @mc @plugin-cursor
+  Scenario: A large Cursor account's history is read in pieces that are kept
+    Given Cursor account usage is enabled and 92 days of the account's history take longer to read than one read may
+    When usage is refreshed several times
+    Then the newest days are counted first and older days follow
+    And what one read got is kept when the next one fails
+    And once all of it has been read, a refresh reads only what is new
 
   # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
   # directory, Usage counted those sessions twice. The desktop half is hal-c2#3259.

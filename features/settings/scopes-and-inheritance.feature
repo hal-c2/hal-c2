@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39056
+#   https://github.com/pingdotgg/t3code/pull/39755
 #   https://github.com/pingdotgg/t3code/pull/36856
 #   https://github.com/pingdotgg/t3code/pull/36846
 #   https://github.com/pingdotgg/t3code/pull/28945
@@ -199,6 +201,14 @@ Feature: Settings scopes and inheritance
     Scenario: A settings file edited by hand reaches connected clients
       Given a client is connected to the MC
       When the user changes a setting in settings.json with a text editor
+      Then the client receives the changed settings without the MC restarting
+
+    # Upstream #39056: once the folder a linked settings file leads to had been restored, later edits were missed.
+    @backlog @mc
+    Scenario: Edits to a linked settings file still arrive after its folder was replaced
+      Given settings.json is a symbolic link into a folder of dotfiles and a client is connected to the MC
+      When that folder is moved away and restored
+      And the user changes a setting in the restored file with a text editor
       Then the client receives the changed settings without the MC restarting
 
     @mc
@@ -610,6 +620,14 @@ Feature: Settings scopes and inheritance
       Then it shows as mixed across the selected environments
       When the user chooses one model
       Then every environment uses that model
+
+    # Upstream #39755: a mixed switch could only be turned on, and stayed mixed beside an MC that does
+    # not know the setting.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A switch that stays mixed can be turned off as well as on
+      Given "Old box" is too old to know a setting, so its switch reads as mixed across all environments
+      When the user turns the switch on and it still reads as mixed
+      Then choosing it again turns the setting off where it is known
 
     # Upstream #28005: two environments on automatic defaults were read as one default, showing
     # one environment's model and an effort the other could not take.

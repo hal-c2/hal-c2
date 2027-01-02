@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39229
+#   https://github.com/pingdotgg/t3code/pull/39024
+#   https://github.com/pingdotgg/t3code/pull/37419
+#   https://github.com/pingdotgg/t3code/pull/39283
+#   https://github.com/pingdotgg/t3code/pull/32407
+#   https://github.com/pingdotgg/t3code/pull/39501
 #   https://github.com/pingdotgg/t3code/pull/34501
 #   https://github.com/pingdotgg/t3code/pull/34649
 #   https://github.com/pingdotgg/t3code/pull/24861
@@ -425,6 +431,13 @@ Feature: Runs, interruptions and the queue
       | the task "watch tests"             | Waiting on background task    |
       | the tasks "watch tests" and "lint" | Waiting on 2 background tasks |
 
+  # Upstream #39501: three messages to one subagent read as waiting on three subagents.
+  @backlog @mc @shared
+  Scenario: Several follow-ups to one subagent count as one subagent waited on
+    Given the agent sent three follow-ups to the same subagent and ended its turn
+    Then the thread says it waits on one subagent and names it once
+    But two subagents with the same title count as two
+
   # Upstream #20054: a long task description hid the links to the subagents' threads.
   @backlog @desktop @priority-low
   Scenario: A long background task description keeps its subagent links in reach
@@ -440,6 +453,19 @@ Feature: Runs, interruptions and the queue
     Given a background command whose label is 100 characters with an emoji at the 79th
     When the command finishes after its turn ended
     Then the thread's notice quotes the label cut before the emoji and ending in "…"
+
+  # Upstream #32407: when background work ended together with different outcomes, the notice gave
+  # all of it the worst one, so tests that passed were said to have failed.
+  @backlog @mc @shared
+  Scenario Outline: A notice for background work that ended together gives each its own outcome
+    Given <work> ended together after the turn
+    Then the thread's notice reads "<notice>"
+
+    Examples:
+      | work                                                      | notice                                                                          |
+      | "npm test" with exit 0 and "npm run lint" with exit 1     | Command "npm test" finished (exit 0) and command "npm run lint" failed (exit 1) |
+      | four subagents, one of which failed                       | 1 subagent failed and 3 finished                                                |
+      | four subagents, all of which failed                       | 4 subagents failed                                                              |
 
   @desktop @priority-low
   Scenario: Background work is not announced while a turn is running
@@ -508,6 +534,7 @@ Feature: Runs, interruptions and the queue
     Then the error is hidden for this thread
     And a different error on the same thread is still shown
 
+  # Upstream #37419: dismissing an error hid every later failure with the same text.
   @shared @priority-high
   Scenario: A later run that fails the same way shows its error again
     Given the thread shows the error "Rate limited"
@@ -630,6 +657,18 @@ Feature: Runs, interruptions and the queue
     And the thread's last compaction left 40,000 tokens in context
     Then the context window reads "40k used"
     And the window's size is not known
+
+  # Upstream #39024: the meter kept the count from before a compaction until the next turn.
+  @backlog @desktop @mobile
+  Scenario Outline: The context window follows a compaction newer than the last usage report
+    Given the provider last reported 180,000 of 200,000 tokens in context
+    When a compaction finishes after that report and <what it says>
+    Then the context window <reads>
+
+    Examples:
+      | what it says                          | reads                                       |
+      | says 40,000 tokens are left           | reads 40k of 200k used                      |
+      | does not say how many tokens are left | shows no count until the next turn's report |
 
   @desktop
   Scenario: The context window's details show what the thread has processed and cost
@@ -1006,6 +1045,21 @@ Feature: Runs, interruptions and the queue
     Given a thread's latest run ended while an approval or user-input request is still pending
     Then the "Resume thread" action is hidden until the pending request is resolved
 
+  # Upstream #39229: Resume was offered, and always failed, on providers that need a new message to go on.
+  @backlog @mc @shared
+  Scenario Outline: Resume thread is offered only where it can work
+    Given the user stopped a <provider> turn and <what waits>
+    Then "Resume thread" is <offered>
+
+    Examples:
+      | provider    | what waits                           | offered     |
+      | Codex       | nothing waits to be sent             | offered     |
+      | Claude      | nothing waits to be sent             | offered     |
+      | Antigravity | nothing waits to be sent             | not offered |
+      | Pi          | nothing waits to be sent             | not offered |
+      | Antigravity | the agent never received the message | offered     |
+      | Antigravity | a queued message is held             | offered     |
+
   Rule: The end of the timeline says what is happening now and what comes next
 
     @backlog @desktop
@@ -1021,6 +1075,28 @@ Feature: Runs, interruptions and the queue
         | a finished turn left "vp run dev" running     | Stop                                 |
         | the thread is pursuing a goal                 | the goal's usage and its actions     |
         | the thread's messages are still loading       | no actions                           |
+
+    # Upstream #39283: the phone showed a thread's goal but clearing or resuming it meant typing the command.
+    @backlog @mobile
+    Scenario Outline: A goal is cleared or resumed from the phone without typing
+      Given an idle <provider> thread whose goal is <state>
+      And the composer holds the unsent draft "Also check tax"
+      When the user looks at the goal on the phone
+      Then the phone offers to <offered>
+      And using it leaves the draft "Also check tax" as it was
+
+      Examples:
+        | provider | state    | offered               |
+        | Codex    | paused   | clear it or resume it |
+        | Codex    | complete | clear it              |
+        | Claude   | active   | clear it              |
+
+    # Upstream #39283: Antigravity refuses goal controls, so none are offered.
+    @backlog @mobile @priority-low
+    Scenario: The phone offers no goal controls a provider would refuse
+      Given an Antigravity thread is working toward a goal
+      When the user looks at the goal on the phone
+      Then the goal is shown with nothing to clear or resume it
 
     @backlog @desktop
     Scenario: Queued messages show as Up next after the thread's status

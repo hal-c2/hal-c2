@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39146
+#   https://github.com/pingdotgg/t3code/pull/32697
+#   https://github.com/pingdotgg/t3code/pull/38106
+#   https://github.com/pingdotgg/t3code/pull/26751
+#   https://github.com/pingdotgg/t3code/pull/32684
+#   https://github.com/pingdotgg/t3code/pull/37468
+#   https://github.com/pingdotgg/t3code/pull/38946
+#   https://github.com/pingdotgg/t3code/pull/38832
+#   https://github.com/pingdotgg/t3code/pull/38458
 #   https://github.com/pingdotgg/t3code/pull/35680
 #   https://github.com/pingdotgg/t3code/pull/30290
 #   https://github.com/pingdotgg/t3code/pull/24042
@@ -329,6 +338,17 @@ Feature: Tool calls and file changes
     Given the agent called HAL-C2's "unsubscribe_pull_request" tool
     Then the call reads "Unsubscribe from pull request news"
 
+  # Upstream #26751: the work log says what an agent did to a pull request.
+  @backlog @shared
+  Scenario Outline: An agent's work on a pull request is named for what it does
+    When the agent <action> through HAL-C2's own tools
+    Then the work log reads "<label>"
+
+    Examples:
+      | action                | label                 |
+      | reads a pull request  | Read a pull request   |
+      | merges a pull request | Merged a pull request |
+
   # Legacy: packages/shared/src/halC2McpToolPresentation.ts (resolveHalC2McpToolName: provider prefixes, "completed" suffix)
   @desktop @mobile @tui
   Scenario Outline: HAL-C2's own tools are recognised however the provider writes their names
@@ -654,6 +674,14 @@ Feature: Tool calls and file changes
     Then the details show "src/cart.ts" with "+3" and "-1"
     And the details offer "Open diff" for that file
 
+  # Upstream #39146: a file in the home folder was shown as if it were inside the project.
+  @backlog @shared
+  Scenario: A file in the home folder is shown by its home path
+    Given the agent of a thread in "shop" read and then changed "~/.claude/CLAUDE.md"
+    When the user looks at the work log and opens both calls' details
+    Then each names the file "~/.claude/CLAUDE.md"
+    And none of them puts it inside "shop"
+
   # Upstream #26304: "Open diff" on a tool call opens the patch that call recorded, not the turn's
   # checkpoint diff, so it works in a project that is not a Git repository.
   @desktop @tui @backlog-desktop
@@ -712,6 +740,28 @@ Feature: Tool calls and file changes
       | /home/me/shop/src/cart.ts  | "src/cart.ts" opens in a file tab           |
       | /home/me/other/notes.md    | nothing opens, as for a file outside "shop" |
       | ~/notes.md                 | nothing opens, as for a file outside "shop" |
+
+  # Upstream #32697: a tool call that recorded an absolute path showed the whole path above its diff.
+  @backlog @shared @priority-low
+  Scenario Outline: A tool call's diff names files inside the workspace relative to it
+    Given the project "shop" is at "/home/me/shop"
+    And the agent changed "<path>" in a tool call
+    When the user opens that tool call's diff
+    Then the diff names the file "<shown>"
+
+    Examples:
+      | path                      | shown                  |
+      | /home/me/shop/src/cart.ts | src/cart.ts            |
+      | /home/me/other/notes.md   | /home/me/other/notes.md |
+
+  # Upstream #32684: a path named from a project folder inside a larger repository was looked for
+  # from the top of the repository, so choosing the file did nothing.
+  @desktop @tui @backlog
+  Scenario: A file in a tool call's diff is found from the project's own folder
+    Given the project "web" is the folder "apps/web" of a larger repository
+    And the agent changed "src/a.ts" in a tool call there
+    When the user opens that tool call's diff and chooses the file's name
+    Then "apps/web/src/a.ts" opens in a file tab
 
   # Upstream #29878: the phone read only the first path of a patch that changed several files, so
   # it said "Changed 1 file" and left a renamed file off the list.
@@ -878,6 +928,24 @@ Feature: Tool calls and file changes
       | search        | while it runs    | a file search |
       | read          | when it finishes | a file read   |
       | search        | when it finishes | a file search |
+
+  # Upstream #38106: a web search the agent only titled as one was shown as a search for files, its query as a file.
+  @backlog @mc @shared
+  Scenario: An ACP agent's web search is shown as a web search, not a file search
+    Given an ACP agent runs a tool titled "Web search" with the query "kimi release notes"
+    When the search answers with the addresses it drew on
+    Then the work log shows a web search for "kimi release notes"
+    And its details list those addresses
+    And no file named "kimi release notes" is listed
+
+  # Upstream #37468: an image an ACP agent read showed only its path, since those agents answer with
+  # a line of text and not the picture.
+  @backlog @mc @desktop @mobile
+  Scenario: An image an ACP agent reads is previewed like one Claude or Codex reads
+    Given an ACP agent reads "mockup.png" in the thread's workspace and answers only "View mockup.png"
+    When the user opens that read in the work log
+    Then the picture "mockup.png" is shown and opens in full size
+    But a read of "src/cart.ts" by the same agent shows no picture
 
   # Kimi Code's text for a running call is its arguments streaming in, and it names a
   # file only by an absolute path.
@@ -1110,6 +1178,20 @@ Feature: Tool calls and file changes
       | "zsh script.sh"                      | "zsh script.sh"                  |
       | "zsh -lc 'echo $1' name value"       | "zsh -lc 'echo $1' name value"   |
       | "zsh -lc 'pwd'; git status"          | "zsh -lc 'pwd'; git status"      |
+
+  # Upstream #38946: on Windows every command row began with PowerShell's path.
+  @backlog @desktop @mobile
+  Scenario Outline: A command is shown without the Windows shell it was wrapped in
+    Given the agent ran <command>
+    When the user reads the activity group
+    Then the command reads <shown>
+
+    Examples:
+      | command                                          | shown                    |
+      | "pwsh.exe -Command \"Get-Date -Format u\""       | "Get-Date -Format u"     |
+      | "powershell -c \"git status\""                   | "git status"             |
+      | "cmd /c \"npm test\""                            | "npm test"               |
+      | "cmd /k \"npm test\""                            | "cmd /k \"npm test\""    |
 
   # Legacy: packages/client-runtime/src/work-log/commandLabel.ts (commandDisplayText keeps the original for details)
   @desktop @mobile
@@ -1371,6 +1453,24 @@ Feature: Tool calls and file changes
     When the user scrolls the thread with the pointer over it
     Then the thread scrolls
     And the frame grows to the page's measured height, up to 20,000 pixels, whatever height the agent gave
+
+  # Upstream #38832: a report whose script kept its index in view pulled the chat back up.
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
+  Scenario: A script in an inline HTML page cannot scroll the thread
+    Given an inline page whose script scrolls its own index as its sections come into view
+    When the user scrolls the thread past the page
+    Then the thread stays where the user scrolled it
+    And the page's own index still scrolls inside the page
+
+  # Upstream #38458: coming back to a thread with a tall page landed inside the page and then jumped to the end.
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
+  Scenario: Coming back to a thread with a tall inline page does not jump
+    Given the user is at the end of a thread whose last reply has an inline page 3,700 pixels tall
+    When the user switches to another thread and back
+    Then the thread is at its end from the first frame shown
+    And the page takes the height it had before, without growing again
 
   # Upstream #21652: on Android a sideways swipe over an inline page scrolled the thread once the finger drifted.
   # Waits on the inline HTML page decision above.

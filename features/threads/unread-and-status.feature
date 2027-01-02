@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38968
+#   https://github.com/pingdotgg/t3code/pull/37475
+#   https://github.com/pingdotgg/t3code/pull/37426
 #   https://github.com/pingdotgg/t3code/pull/28616
 #   https://github.com/pingdotgg/t3code/pull/24080
 #   https://github.com/pingdotgg/t3code/pull/31825
@@ -158,6 +161,14 @@ Feature: Unread and status in the thread list
     When the user looks at the thread list
     Then the row for "Build search" reads "Failed", not "Done"
 
+  # Upstream #38968: the command palette read Waiting where the thread list read Failed.
+  @backlog @desktop
+  Scenario: The command palette reads Failed for a failed thread that still watches a pull request
+    Given the last run of "Build search" failed and the user has not seen it
+    And "Build search" still watches a pull request
+    When the user finds "Build search" in the command palette
+    Then its entry reads "Failed", not "Waiting"
+
   # Upstream #20996: Failed outranks Working when states are rolled up
   @backlog @desktop @mobile
   Scenario: A failed thread outranks a working one in its project
@@ -286,6 +297,14 @@ Feature: Unread and status in the thread list
     Then the thread is unread
     And opening it marks it read
 
+  # Upstream #37475: a turn the user had stopped was listed as Done.
+  @backlog @shared
+  Scenario: A turn the user stopped does not read Done
+    Given the user stopped the running turn of "Build search" and opened another thread at once
+    When the turn of "Build search" has ended
+    Then the row for "Build search" does not read "Done"
+    And it reads "Done" again when a later turn finishes on its own
+
   # Upstream #15607: imported history and the MC's own maintenance leave a thread's reads unset.
   @mc
   Scenario: A thread imported with its finished history is not unread
@@ -299,6 +318,7 @@ Feature: Unread and status in the thread list
     When a client marks "Build search" unread
     Then "Build search" is unread on every device
 
+  # Upstream #37426: the phone's thread menu offers it too.
   @desktop @mobile @priority-high
   Scenario: Marking a thread unread from its menu
     Given "Build search" is read

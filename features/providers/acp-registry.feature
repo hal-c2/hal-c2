@@ -1,4 +1,45 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38896
+#   https://github.com/pingdotgg/t3code/pull/39733
+#   https://github.com/pingdotgg/t3code/pull/39028
+#   https://github.com/pingdotgg/t3code/pull/39238
+#   https://github.com/pingdotgg/t3code/pull/23586
+#   https://github.com/pingdotgg/t3code/pull/39151
+#   https://github.com/pingdotgg/t3code/pull/39147
+#   https://github.com/pingdotgg/t3code/pull/38989
+#   https://github.com/pingdotgg/t3code/pull/37872
+#   https://github.com/pingdotgg/t3code/pull/30188
+#   https://github.com/pingdotgg/t3code/pull/39618
+#   https://github.com/pingdotgg/t3code/pull/38173
+#   https://github.com/pingdotgg/t3code/pull/37542
+#   https://github.com/pingdotgg/t3code/pull/37549
+#   https://github.com/pingdotgg/t3code/pull/37556
+#   https://github.com/pingdotgg/t3code/pull/37555
+#   https://github.com/pingdotgg/t3code/pull/37516
+#   https://github.com/pingdotgg/t3code/pull/37545
+#   https://github.com/pingdotgg/t3code/pull/37505
+#   https://github.com/pingdotgg/t3code/pull/38839
+#   https://github.com/pingdotgg/t3code/pull/38659
+#   https://github.com/pingdotgg/t3code/pull/29548
+#   https://github.com/pingdotgg/t3code/pull/37229
+#   https://github.com/pingdotgg/t3code/pull/37159
+#   https://github.com/pingdotgg/t3code/pull/37139
+#   https://github.com/pingdotgg/t3code/pull/36997
+#   https://github.com/pingdotgg/t3code/pull/33170
+#   https://github.com/pingdotgg/t3code/pull/32800
+#   https://github.com/pingdotgg/t3code/pull/35840
+#   https://github.com/pingdotgg/t3code/pull/29538
+#   https://github.com/pingdotgg/t3code/pull/35837
+#   https://github.com/pingdotgg/t3code/pull/37537
+#   https://github.com/pingdotgg/t3code/pull/37377
+#   https://github.com/pingdotgg/t3code/pull/26969
+#   https://github.com/pingdotgg/t3code/pull/29388
+#   https://github.com/pingdotgg/t3code/pull/29399
+#   https://github.com/pingdotgg/t3code/pull/38615
+#   https://github.com/pingdotgg/t3code/pull/38556
+#   https://github.com/pingdotgg/t3code/pull/26652
+#   https://github.com/pingdotgg/t3code/pull/38512
+#   https://github.com/pingdotgg/t3code/pull/38349
 #   https://github.com/pingdotgg/t3code/pull/35951
 #   https://github.com/pingdotgg/t3code/pull/34794
 #   https://github.com/hal-c2/hal-c2/pull/3343
@@ -354,6 +395,7 @@ Feature: ACP registry agents
     When the user stops the turn
     Then "acme" is told to cancel the turn
 
+  # Upstream #37872: a stopped call left the server's half-sent answer open.
   # Upstream #23955: a stopped call to an MCP server over HTTP kept waiting for the server.
   @backlog @priority-low
   Scenario: Stopping a turn stops the agent's MCP call over HTTP
@@ -391,6 +433,16 @@ Feature: ACP registry agents
     When the user rolls back to the first turn
     Then the files are restored to the first turn
     And the next message starts a new agent session without the later conversation
+
+  # Upstream #30188: the fresh session after a rollback was told nothing of the conversation that was kept.
+  @shared @backlog @priority-high
+  Scenario: After a rollback the agent still knows the conversation that was kept
+    Given the user told "acme" "My favourite colour is teal" and then "My favourite animal is an otter"
+    When the user edits the second message into "What did I say first?" and sends it
+    Then "acme" can answer with the colour
+    And it knows nothing of the animal
+    And the kept conversation is handed over once, not again on each later turn
+    And in a fork the conversation it inherited is handed over too
 
   # Upstream #28987: the replacement session's events were never read after a rollback, so its
   # turns showed nothing and Stop timed out after 15 seconds.
@@ -453,6 +505,15 @@ Feature: ACP registry agents
     When a thread tries to start a session with "acme"
     Then the thread fails with an authentication error
     And no session with "acme" is created
+
+  # Upstream #29548: a thread whose agent wanted a sign-in showed only an internal session id.
+  @shared @backlog @priority-high
+  Scenario: A thread whose agent wants a sign-in says so in the thread
+    Given "acme" passes its status check but refuses a new session because nobody is signed in
+    When the user sends a message to "acme"
+    Then the turn fails saying the provider needs the user to sign in, from its provider settings or with its own app, and to retry
+    And no internal session id is shown
+    And the same words stay in the conversation once the error is dismissed
 
   Scenario: Registry instances are not used for text generation
     When the user picks a provider for thread titles
@@ -534,6 +595,13 @@ Feature: ACP registry agents
     When the user adds the custom model "acme-large" with a reasoning choice of low or high
     Then "acme-large" is offered with low and high reasoning
 
+  # Upstream #37516: naming a custom model made the whole agent unavailable.
+  @backlog
+  Scenario: Naming a registry agent's custom model keeps the agent available
+    Given "acme" has the custom model "acme-large"
+    When the user names "acme-large" "Team model" in Settings
+    Then "acme" is still available and offers the model as "Team model"
+
   # Upstream #19313: Cline accepts "cline-free/*" models it does not advertise.
   Scenario: A turn on a registry agent's custom model reaches the agent
     Given "acme" does not advertise the model "acme-free/large"
@@ -552,6 +620,22 @@ Feature: ACP registry agents
   Scenario: Models and options that change during a session update the picker
     When "acme" reports a new model while a session runs
     Then the model picker offers it without a provider refresh
+
+  # Upstream #33170: an agent that reads its model list after it has started was cached with one placeholder model for 15 minutes.
+  @backlog @shared
+  Scenario: Models an agent lists late reach the picker without a refresh
+    Given "acme" opens a session with one placeholder model and sends its full list of models three seconds later
+    When the MC checks "acme"
+    Then the model picker offers the full list
+    And an agent that still had only one model is checked again after 30 seconds, not 15 minutes
+
+  # Upstream #33170: a session that still reported its placeholder replaced the full list found before.
+  @backlog
+  Scenario: A session's placeholder model does not replace the models already found
+    Given the MC has found five models for "acme"
+    When a thread's session reports a single model the agent did not list as a choice
+    Then the model picker still offers the five models
+    But a session that lists exactly one model to choose from leaves only that one
 
   Scenario: Agent plan and build modes follow HAL-C2's plan toggle
     Given "acme" has its own plan mode
@@ -638,6 +722,21 @@ Feature: ACP registry agents
     When Copilot fails a prompt with any other internal error
     Then the next message is sent to the same Copilot process
 
+  # Upstream #38512: Copilot's rg calls are file searches too.
+  # Upstream #38349: Copilot reports MCP calls and searches as reads, so they showed as "Read".
+  @backlog @shared
+  Scenario Outline: Copilot's <call> is shown for what it is, not as a file read
+    Given Copilot CLI runs over ACP
+    When Copilot makes <call> and reports it as a read
+    Then the thread shows it as <shown>
+
+    Examples:
+      | call                                                     | shown                                   |
+      | a call to "search_books" of the MCP server "demo-library" | the MCP tool "demo-library.search_books" |
+      | a "glob" search for "*.ts"                               | a file search for "*.ts"                |
+      | a "grep" search                                          | a file search                           |
+      | an "rg" search                                           | a file search                           |
+
   Scenario: Images and audio the client cannot render show as placeholders
     When "acme" returns an image resource in its answer
     Then the answer shows a placeholder for the image instead of dropping it
@@ -665,12 +764,14 @@ Feature: ACP registry agents
     When the MC checks the instance
     Then the instance is shown with "ACP Registry agent 'acme' has not been prepared on this environment."
 
+  # Upstream #37549: a configured agent stayed unavailable when the registry's cached copy was missing or unreadable.
   @backlog
   Scenario: Checking an agent's readiness never waits on the network
     Given the MC holds a cached copy of the registry and the registry cannot be reached
     When the MC checks the instance of "acme"
     Then the readiness of "acme" is read from the cached copy
-    And with no cached copy the check fails at once instead of fetching the registry
+    And with no usable cached copy "acme" reads as still being checked while the registry is fetched in the background
+    And "acme" is ready once the registry has been fetched, without the user adding it again
 
   Scenario: A registry that cannot be reached falls back to the cached copy
     Given the MC holds a cached copy of the registry
@@ -795,6 +896,14 @@ Feature: ACP registry agents
     When the user installs "acme"
     Then nothing is downloaded
 
+  # Upstream #35840: a command whose own name starts with two dots was taken for a path out of the
+  # install folder, and the install failed.
+  @backlog
+  Scenario: A command whose name starts with two dots is installed
+    Given the registry entry for "acme" names the command "..acme-agent"
+    When the user installs "acme"
+    Then "acme" is installed and runs "..acme-agent" from its install folder
+
   Scenario: Two clients adding the same agent install it once
     Given two clients are connected to the MC
     When both add the registry agent "acme" at the same moment
@@ -824,6 +933,21 @@ Feature: ACP registry agents
     Then the registry's binary is downloaded and used
     And only an executable override makes the MC run a local copy
 
+  # Upstream #37542: npm set to link no commands left the package installed without its command, and a
+  # command of the same name on the user's path ran instead.
+  @backlog
+  Scenario Outline: A package agent without its installed command never falls back to the user's path
+    Given the npm package of "acme" is installed under the MC's tools folder without its command
+    And another command named "acme" is on the MC's path
+    When the MC prepares "acme" and npm <links> its command
+    Then <outcome>
+    And the other "acme" command is not run
+
+    Examples:
+      | links           | outcome                                            |
+      | now links       | the installed command of the package runs the agent |
+      | still links not | preparing fails saying the install did not work    |
+
   Scenario: An executable override that cannot be found is explained
     Given the instance of "acme" has the executable override "my-acme"
     And "my-acme" is not on the instance's path
@@ -834,6 +958,15 @@ Feature: ACP registry agents
     Given the instance of "acme" has an executable override
     When the MC checks the instance
     Then the instance is ready and its version is unknown
+
+  # Upstream #37229: an agent run from the user's own command always showed an unknown version.
+  @backlog @shared
+  Scenario: An agent run from the user's own command shows the version it reports
+    Given the instance of "acme" runs a command installed on this machine
+    And "acme" says it is version "1.5.8" when it starts
+    When the MC checks the instance
+    Then the instance's version is "1.5.8"
+    And an agent that says nothing about its version is shown with an unknown one
 
   Scenario: Runners are looked up in the instance's own environment
     Given npx is only on the path set in the environment variables of the "acme" instance
@@ -882,6 +1015,15 @@ Feature: ACP registry agents
     When the MC checks the instance again
     Then "acme" is not started for the check
     And a check that failed or found the user signed out is never reused
+
+  # Upstream #39733: every check left an empty "Untitled" session in DeepSeek Harness, which cannot
+  # delete one.
+  @backlog @mc
+  Scenario: Checking DeepSeek Harness leaves nothing in its history
+    Given DeepSeek Harness is set up as an ACP provider
+    When the MC checks it twice for its models
+    Then its models are listed
+    And DeepSeek Harness's own history holds no new session
 
   Scenario Outline: What an agent reported is read again after a change
     Given the MC read the models and commands of "acme" five minutes ago
@@ -1040,6 +1182,14 @@ Feature: ACP registry agents
       | the login command exits with an error                    | The provider login command did not finish successfully.          |
       | the login command succeeds but a new session is refused  | The provider could not create a session after terminal sign-in.  |
       | the user types after the terminal has closed             | The provider sign-in terminal is no longer available.            |
+
+  # Upstream #39238: the reason the login command printed was dropped.
+  @backlog @shared
+  Scenario: A failed terminal sign-in ends with what the login command printed
+    Given a terminal sign-in for "acme" is running
+    When the login command prints "Connect to the VPN, then sign in again." and exits with an error
+    Then the sign-in's failure ends with "Connect to the VPN, then sign in again."
+    And no more than the last 5 lines the command printed are shown, without their terminal codes
 
   Scenario: A client joining a terminal sign-in sees its recent output
     Given a terminal sign-in for "acme" has printed more than 16,384 characters
@@ -1234,11 +1384,30 @@ Feature: ACP registry agents
     Then the session is treated as loaded and the turn starts
     And updates of other sessions and keep-alive chunks do not count as activity
 
+  # Upstream #23586: an agent that answered the load late left its thread without model controls until a restart.
+  @backlog @shared
+  Scenario: An agent that answers a session load late still gets its model and mode choices
+    Given "acme" replayed a session's history and the session was treated as loaded before "acme" answered
+    When "acme" answers the load with its models and modes
+    Then the thread offers those models and modes
+    And the user can switch the model without restarting the session
+    But a model or mode the user chose before the late answer is kept
+
   @backlog
   Scenario: A session load that never settles fails after 90 seconds
     Given "acme" neither answers the load request nor stops replaying
     When 90 seconds pass
     Then the turn fails with "session/load timed out waiting for RPC response or replay idle gap"
+
+  # Upstream #37139: the first prompt went out before a slow agent had loaded the session and failed as an unknown session.
+  # Supersedes "A session load the agent never confirms still completes once the replay goes quiet"
+  # for every agent but Grok, whose load can stay unanswered.
+  @backlog
+  Scenario: The first prompt waits until the agent has answered the session load
+    Given "acme" replays a session's history, goes quiet for more than two seconds and only then answers the load request
+    When the user's message waits for that session
+    Then the message is sent to "acme" after the answer, not when the replay went quiet
+    And only Grok is taken to have loaded a session once its replay is quiet
 
   Scenario Outline: Ending an agent session stops every process the agent started
     Given "acme" started helper processes that detached from it on <platform>
@@ -1273,6 +1442,15 @@ Feature: ACP registry agents
     When the MC next starts an agent session
     Then the empty groups of the dead MC are removed
 
+  # Upstream #39028: each start of the registry's Antigravity left about 140 MB in the system's temp folder.
+  @backlog
+  Scenario: The registry's Antigravity leaves no unpacked folders behind
+    Given "Google Antigravity" was added from the ACP registry
+    When the MC checks its health and stops it again
+    Then the system's temp folder holds nothing it unpacked
+    And what it unpacked in the MC's own folder is removed once it has ended
+    And leftovers of an earlier MC are removed when the MC starts
+
   # Upstream #28419: a crash while the session opened showed a generic error and an internal
   # session id, even when the MC knew the signal that ended the agent.
   @shared @backlog-desktop @backlog-mobile
@@ -1292,6 +1470,14 @@ Feature: ACP registry agents
     When the agent process exits with an error
     Then the turn fails naming the exit code and the end of what the agent wrote to its error output, 4,096 characters in all
     And requests still waiting on the agent fail instead of hanging
+
+  # Upstream #37377: the turn failed but the command the dead agent had been running kept counting up with a Stop.
+  @backlog @shared
+  Scenario: A tool call still running when its agent dies ends with the turn
+    Given "acme" is running a command in its turn
+    When the process of "acme" is killed
+    Then the turn fails
+    And the command is shown as failed, no longer as running
 
   @priority-high
   Scenario Outline: An agent's error output is shown without secrets
@@ -1375,6 +1561,14 @@ Feature: ACP registry agents
       | finished      | completed   |
       | failed        | failed      |
       | was cancelled | failed      |
+
+  # Upstream #39151: text the agent had cleared was shown as the reason the compaction failed.
+  @backlog @shared
+  Scenario: A failed compaction does not show a summary its agent took back
+    Given "acme" streamed the draft summary "Draft notes" while compacting the conversation
+    When "acme" clears the summary and reports that compacting failed
+    Then the thread shows the compaction as failed
+    And "Draft notes" is not given as the reason
 
   # Upstream #21053: a compaction's summary dropped HAL-C2's instructions and they were not re-sent.
   Scenario Outline: HAL-C2's instructions are sent again after a compaction
@@ -1552,11 +1746,41 @@ Feature: ACP registry agents
     When Devin calls a tool it titles only "Tool"
     Then the thread shows the tool under the name Devin gave it internally
 
+  # Upstream #38989: an update that left the title out renamed the tool to "Tool".
+  @backlog @shared
+  Scenario: A tool keeps its name when a later update leaves the title out
+    Given "acme" called a tool titled "ToolSearch"
+    When "acme" reports the tool's result without repeating the title
+    Then the work log still names the tool "ToolSearch"
+
+  # Upstream #39147: the row named its file only once the tool had finished.
+  @backlog @shared
+  Scenario: A running tool shows its file as soon as its agent names it
+    Given "acme" started an edit without saying which file it changes
+    When "acme" names "src/cart.ts" while the edit still runs
+    Then the work log names "src/cart.ts" before the edit ends
+
   Scenario: Devin's terminal commands run through a shell
     Given the thread lets Devin run commands
     When Devin asks the client to run "npm test && npm run lint" as one command line
     Then the command line runs in a shell
     But another registry agent's command runs as a program with its arguments
+
+  # Upstream #26652: an MC started from an agent's own shell passed that outer thread's tool credentials to its agents' terminals.
+  @backlog
+  Scenario: A terminal an ACP agent opens never holds another thread's HAL-C2 credentials
+    Given the MC was started from a shell of an agent in another MC's thread "outer"
+    And the ACP agent "devin" runs a session for which this MC has no HAL-C2 tool credentials
+    When "devin" runs a command in a client terminal
+    Then the command's environment holds no address or credential for HAL-C2's tools
+    And the other variables of the MC's environment are still passed on
+
+  # Upstream #26652: on Windows a requested "Path" could lose to the inherited "PATH".
+  @backlog
+  Scenario: A variable an ACP agent sets on Windows wins whatever its letter case
+    Given the MC runs on Windows with "PATH" in its environment
+    When an ACP agent asks for a terminal with its own "Path"
+    Then the command sees only the agent's value for it
 
   # MistralVibeAcp.ts: what the registry agent "mistral-vibe" adds to plain ACP.
   Scenario Outline: Mistral Vibe retrying a request shows as a retry
@@ -1596,6 +1820,14 @@ Feature: ACP registry agents
     When "acme" refuses a prompt with the error "Model quota exhausted" and the code -32000
     Then the turn fails with "Model quota exhausted" and the code -32000
     And nothing else of the agent's answer is shown
+
+  # Upstream #37537: a prompt that failed left the tool calls that had not begun pending for good.
+  @backlog @shared
+  Scenario: A prompt that fails ends the tool calls that never began
+    Given "acme" announced a tool call that has not started and left a command running in the background
+    When "acme" answers the prompt with an error
+    Then the tool call that never started is shown as failed
+    But the background command is still running and the user can stop it
 
   Scenario: A sign-in address request without an id is declined
     When "acme" asks the user to open a sign-in address with an empty request id
@@ -1651,6 +1883,14 @@ Feature: ACP registry agents
     When Factory Droid asks the user a question with options and a field for another answer
     Then the user is asked one question with those options and a free answer
     And Droid receives the chosen option, or the user's own words as another answer
+
+  # Upstream #36997: a form with an optional text field could not be sent until something was typed in it.
+  @backlog @shared
+  Scenario: An agent's form can be sent with its optional text left blank
+    Given "acme" asks the user to pick areas and, as an optional text, to name another
+    When the user picks "server" and leaves the text blank
+    Then the form can be sent and "acme" receives "server" with an empty text
+    And a text the agent requires still has to be filled in
 
   # ACP answers a mode the client did not offer with an error; "declined" is the user's own answer.
   Scenario: A request for input of a kind HAL-C2 does not know is refused
@@ -1774,6 +2014,40 @@ Feature: ACP registry agents
   Scenario: An fx reply preview ending in a literal backslash-u reads as text
     When fx clips a reply preview that ends in a literal backslash followed by "u"
     Then the preview shows that text, not the raw reply
+
+  # Upstream #29538: fx threads did not load the MCP servers of the user's fx profile.
+  # Dropped: HAL-C2 carries no fx plugin (#18277 above), so it starts no fx session to ask for them.
+  @dropped
+  Scenario: An fx thread has the MCP servers of the user's fx profile
+    Given the user's fx profile names an MCP server
+    When the user starts an fx thread
+    Then the agent can use that server's tools
+
+  # Upstream #29399: Settings offered to update an outdated fx and ran its own updater.
+  # Dropped: HAL-C2 carries no fx plugin (#18277 above), so it does not update fx.
+  @dropped
+  Scenario: An outdated fx is updated from Settings
+    Given the installed fx is older than its latest release
+    When the user updates fx in Settings
+    Then fx's own updater runs and fx stays signed in
+
+  # Upstream #29388: a thread could pick which of fx's backends it ran on.
+  # Dropped: HAL-C2 carries no fx plugin (#18277 above). fx as a manual ACP agent offers the models
+  # it lists over ACP.
+  @dropped
+  Scenario: An fx thread chooses the backend it runs on
+    Given fx is signed in to Vercel AI Gateway and a Codex subscription
+    When the user opens the model picker of an fx thread
+    Then the models of both backends are offered, grouped by backend
+
+  # Upstream #26969: fx threads set to Full access ran supervised without saying so.
+  # Dropped: HAL-C2 carries no fx plugin (#18277 above).
+  @dropped
+  Scenario: Full access is offered for an fx that supports it
+    Given the installed fx reports a full access mode
+    When the user picks Full access for an fx thread
+    Then fx runs without asking for permission
+    And an fx that reports no such mode does not offer Full access
 
   # Upstream #24908: ACP v2 echoed the prompt, with the instructions HAL-C2 sent, as a second user message.
   Scenario: An agent repeating the user's message does not show it twice
@@ -1920,6 +2194,20 @@ Feature: ACP registry agents
       | approves it for the session      | its allow always choice        |
       | declines it                      | its reject once choice         |
       | cancels it                       | that the request was cancelled |
+
+  # Upstream #35837: a choice's id was trimmed before it was sent back, so the agent did not know it,
+  # and an id of only spaces cancelled the request.
+  @backlog
+  Scenario Outline: An ACP agent gets back the exact id of the choice the user made
+    Given "acme" asks for an approval and the id of its allow once choice <is>
+    When the user approves it
+    Then "acme" is told that same id, with every space it had
+    And the approval is not taken as cancelled
+
+    Examples:
+      | is                                 |
+      | starts and ends with a space       |
+      | is a single space                  |
 
   @backlog
   Scenario Outline: An approval answered with a choice the agent did not offer is cancelled
@@ -2301,6 +2589,16 @@ Feature: ACP registry agents
       | does not say where it installs within 30 seconds  | Timed out running ACP Registry install command '/usr/bin/npm'.               |
       | names an install folder that is not a single path | ACP Registry package manager '/usr/bin/npm' returned an invalid global path. |
 
+  # Upstream #32800: a failed install put up to 1 MB of its log in the provider's status, sent to
+  # every client, and cut off the end, where the real error is.
+  @backlog
+  Scenario: A failed install shows only the end of a long log
+    Given the registry agent "acme" runs through npx
+    And npm prints 40,000 lines, then "npm error see the complete log", and exits with code 1
+    When the MC prepares "acme"
+    Then the error says npm exited with code 1 and ends with "npm error see the complete log"
+    And it holds no more than the last 1,000 characters npm printed
+
   Scenario Outline: The command of an npm package is chosen among the ones it publishes
     Given the npm package "@acme/acme-acp" of the registry agent "acme" publishes <commands>
     When the MC prepares "acme"
@@ -2340,6 +2638,14 @@ Feature: ACP registry agents
     Given npm on the MC is set to install global packages into a folder the MC may not write
     When the MC prepares the npx agent "acme"
     Then "acme" is installed under the MC's tools folder all the same
+
+  # Upstream #38839: on Windows the variable's other spelling won over the MC's own folder.
+  @backlog
+  Scenario: A package agent is installed under the MC's tools folder whatever npm prefix Windows has set
+    Given the MC runs on Windows and its environment sets NPM_CONFIG_PREFIX to another folder
+    When the MC installs the npx agent "acme"
+    Then "acme" is installed under the MC's tools folder and runs from there
+    And nothing is written to the other folder
 
   Scenario: A package agent's own command comes first on its path
     Given the registry agent "acme" runs through npx and another "acme" command is on the MC's path
@@ -2672,6 +2978,20 @@ Feature: ACP registry agents
     And the agent's models and reasoning options are discovered over ACP, values kept exactly
     And no registry entry is needed
 
+  # Upstream #39618: an agent run from a local command lost what HAL-C2 does for the same agent from
+  # the registry.
+  @backlog @mc
+  Scenario Outline: <agent> added as a local command is treated as the registry's <agent>
+    Given the user added an ACP provider whose executable is "<command>"
+    When <event>
+    Then <result>
+
+    Examples:
+      | agent         | command | event                                          | result                                            |
+      | Factory Droid | droid   | it asks a question with its own answer field   | the user is asked one question with a free answer |
+      | GLM           | glm     | a turn on it reports the tokens it used        | the turn's token usage is recorded                |
+      | Mistral Vibe  | vibe    | it reports that it is retrying a rate limit    | the thread shows a retry classed as a usage limit |
+
   @mc @plugin-acp-registry
   Scenario: An ACP mode with a null description is kept
     Given an ACP agent sends its modes with one description null
@@ -2685,6 +3005,14 @@ Feature: ACP registry agents
     Then each subagent appears as a subagent with its own thread holding its text and tools
     And the parent's reply holds none of the subagents' text
     And a background subagent finishes when Copilot says it completed
+
+  # Upstream #38896: from Copilot CLI 1.0.114 a subagent's thinking and reply showed in the parent thread.
+  @backlog
+  Scenario: A Copilot subagent's thinking and reply show in the subagent's own thread
+    Given Copilot CLI 1.0.114 or newer runs a subagent that reads "numbers.txt" and reports their sum
+    When the subagent thinks, reads the file and answers "81"
+    Then its thinking, its file read and its answer are in the subagent's thread
+    And the parent thread holds only the parent's own thinking and answer
 
   @mc @plugin-acp-registry
   Scenario: Switching back to a model after a failed switch away from it applies the model again
@@ -2714,6 +3042,14 @@ Feature: ACP registry agents
     Then the child thread shows the tool's whole output in the order it arrived
     And output that arrives after the user stopped the turn keeps the tool shown as interrupted
 
+  # Upstream #37556: what a subagent wrote while the main session was idle was added to the main thread's history.
+  @backlog
+  Scenario: A registry agent's subagent never writes into the main thread's history
+    Given "acme" has no turn running in the thread's own session
+    When a child session of "acme" sends "Child private work"
+    Then "Child private work" is not in the history read from the thread's own session
+    And loading another session of "acme" shows only that session's history
+
   # Upstream #33677: pages an OMP agent rendered with its html_render tool were not shown.
   @backlog
   Scenario: A page an ACP agent renders is shown in the thread
@@ -2733,6 +3069,21 @@ Feature: ACP registry agents
     When the user imports that session from Settings
     Then the new thread shows those turns, with the agent's thoughts as reasoning
     And if the history cannot be read, the thread is still usable and Settings offers the import again
+
+  # Upstream #37545: imported messages that mentioned the tag an agent wakes itself with lost that text.
+  @backlog @priority-low
+  Scenario: Imported text that mentions a monitor event is kept
+    Given an ACP session where the user asked "what does <monitor-event> mean?" and the agent answered about it
+    When the user imports that session from Settings
+    Then the question and the answer are shown whole
+    But the notices the agent's own monitors sent it are not shown as messages
+
+  # Upstream #37505: spaces, blank lines and indentation that arrived on their own were dropped from a loaded session.
+  @backlog @shared
+  Scenario: A loaded ACP session keeps the spaces and blank lines of its messages
+    Given an ACP agent sends a session's history with a space, a blank line and a leading tab each in a piece of its own
+    When the user imports that session from Settings
+    Then its messages read with the same words apart, blank lines and indentation as in the agent
   # Upstream #25397: each health check of a registry agent left an empty session in the agent's
   # own history.
   Scenario: Checking a registry agent leaves no session in its history
@@ -2779,6 +3130,24 @@ Feature: ACP registry agents
     When Hermes publishes an HTML page or calls a HAL-C2 MCP tool
     Then the published HTML page displays inline in the thread
     And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
+
+  # Upstream #38659: an agent was recognised by its command's name, so Hermes behind a wrapper
+  # script lost what it wrote once its background command ended.
+  @backlog @mc @shared
+  Scenario: Hermes started through a wrapper still replies after its background command ends
+    Given Hermes is set up as a manual ACP agent whose command is a wrapper script
+    And its turn ended with "Started it in the background."
+    When the background command ends and Hermes writes "The command printed DONE."
+    Then "The command printed DONE." shows in the thread
+
+  # Upstream #38615: what Hermes said once its background process finished never reached the thread.
+  @backlog @shared
+  Scenario: Hermes's reply after a background process finishes reaches the thread
+    Given Hermes is configured as a custom ACP command
+    And Hermes started a background process, answered and ended its turn
+    When the process finishes and Hermes writes another reply on its own
+    Then the thread works again and shows that reply
+    And the thread is finished once Hermes has nothing more to say
   # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
   # granted terminal/create permission.
   # HalC2.Acp.ClientPolicy: only an approved command does, for the turn or the session.
@@ -2822,6 +3191,15 @@ Feature: ACP registry agents
     When the form is presented to the user
     Then the pair is folded into one question step with a custom text choice
     And a multi-select field with a "__other" companion still keeps both fields so options and custom text are both returned
+
+  # Upstream #38173: Devin marks a question that takes other answers; the mark was missed and typing was
+  # refused.
+  @backlog
+  Scenario: A Devin question that allows another answer takes a typed one
+    Given Devin asks "Which fruit?" with the options "Apple" and "Banana" and says other answers are allowed
+    When the user types "Mango" and sends it
+    Then Devin receives "Mango" as the answer
+    And a Devin question that does not allow other answers still takes only its options
   # Upstream #35199: starting a new Copilot ACP session could silently fall back to Copilot's
   # stored default model or effort when Copilot emitted its own config_option_update before
   # the model and effort options were written.
@@ -2837,6 +3215,15 @@ Feature: ACP registry agents
     Given an ACP registry agent offers different reasoning options for Opus and GPT-5.4
     When the user runs a session on Opus, then a session on GPT-5.4, and refreshes the provider
     Then selecting Opus in a new thread still shows Opus's own reasoning options rather than GPT-5.4's
+
+  # Upstream #38556: Mistral Vibe names its reasoning levels "thinking", and the last session's levels showed on every model.
+  @backlog @shared
+  Scenario: Each Mistral Vibe model shows its own reasoning levels
+    Given the registry agent "mistral-vibe" ran a session on Mistral Medium 3.5, which offers off and high
+    And it ran a session on GLM 5.3, which offers low, high and max
+    When the user opens the options of each of the two models
+    Then Mistral Medium 3.5 offers off and high and GLM 5.3 offers low, high and max
+    And a model that has not run yet shows no levels rather than another model's
 
   # Upstream #35463: sending a follow-up right after an ACP turn ended failed the thread when
   # the agent still rejected prompts as busy; the MC now retries once a second until idle or stopped.
@@ -2989,6 +3376,14 @@ Feature: ACP registry agents
     When Copilot finishes its assistant reply and signals idle while the background shell is still alive
     Then the turn settles as finished without waiting for the async shell to exit
 
+  # Upstream #37159: what Copilot wrote after its background agents finished never reached the thread.
+  @backlog @shared
+  Scenario: Copilot's reply after its background agents finish is shown as a further turn
+    Given Copilot started two background agents and ended its reply saying it waits for them
+    When both agents finish and Copilot writes "ALL DONE" on its own
+    Then the thread shows "ALL DONE" in a turn that follows the first
+    And that turn ends when Copilot is idle again
+
   # Upstream #23217: unread ACP notifications were bounded only by message count, allowing very
   # large notifications to consume excessive memory before a listener drained them.
   @backlog @mc @priority-low
@@ -3089,6 +3484,14 @@ Feature: ACP registry agents
       | refusal           |
       | max_tokens        |
       | max_turn_requests |
+
+  # Upstream #37555: Kimi ends a turn its model service failed as if it had finished, so the thread showed no reply and no error.
+  @backlog @shared
+  Scenario: A Kimi turn whose model service fails shows as failed
+    Given Kimi ran a command in its turn and every later request to its model service fails with "upstream overloaded"
+    When Kimi ends the turn as finished but records it as failed
+    Then the turn fails with Kimi's own error, "upstream overloaded"
+    And an earlier turn's failure does not fail a later turn that finished
 
   # Upstream #29422: streaming ACP subagent replies rewrote the database and pushed full messages
   # on every chunk instead of coalescing on a flush interval and flushing on completion or replace.

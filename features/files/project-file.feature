@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26820
+#   https://github.com/pingdotgg/t3code/pull/37747
 #   https://github.com/pingdotgg/t3code/pull/37030
 #   https://github.com/pingdotgg/t3code/pull/19949
 #   https://github.com/pingdotgg/t3code/pull/19166
@@ -82,6 +84,37 @@ Feature: The hal-c2.json project file
     Given the checkout's hal-c2.json is not valid JSON
     When a new worktree is created for "shop"
     Then its submodules are filled at every level
+
+  # Upstream #26820: a project can name sparse-checkout patterns so a new worktree holds only part of a large repository.
+  @mc @backlog
+  Scenario: A new worktree holds only the files the project's sparse patterns name
+    Given the hal-c2.json of "shop" on the worktree's base names the pattern file "tools/worktree-sparse.txt"
+    And that file leaves out the folder "assets"
+    When a new worktree is created for "shop"
+    Then the worktree is complete but for "assets", which was never written to disk
+    And git does not report the files of "assets" as deleted
+    And submodules are filled as the project asks, whatever the patterns say
+
+  # Upstream #26820: patterns that cannot be used leave nothing behind.
+  @mc @backlog
+  Scenario Outline: A worktree whose sparse patterns cannot be used is not created
+    Given the hal-c2.json of "shop" names the sparse pattern file "<file>", which <problem>
+    When a new worktree is created for "shop"
+    Then it fails naming "<file>"
+    And no branch and no worktree is left behind
+
+    Examples:
+      | file               | problem                                |
+      | tools/missing.txt  | is not on the worktree's base          |
+      | ../outside.txt     | points outside the repository          |
+
+  # Upstream #37747: reading the project file of a thread whose worktree was cleaned up failed and was logged as an error.
+  @mc @backlog @priority-low
+  Scenario: A cleaned-up worktree reads as having no hal-c2.json
+    Given storage cleanup removed the worktree of a thread of "shop"
+    When a client reads the hal-c2.json of that thread's worktree
+    Then it is answered that there is no such file, and no error is logged
+    And once the worktree is made again its hal-c2.json is read
 
   @mc
   Scenario: A cloned repository's setup script waits until imported

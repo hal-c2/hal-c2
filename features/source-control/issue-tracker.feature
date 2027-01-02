@@ -1,4 +1,49 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38799
+#   https://github.com/pingdotgg/t3code/pull/39809
+#   https://github.com/pingdotgg/t3code/pull/39738
+#   https://github.com/pingdotgg/t3code/pull/39000
+#   https://github.com/pingdotgg/t3code/pull/38986
+#   https://github.com/pingdotgg/t3code/pull/37930
+#   https://github.com/pingdotgg/t3code/pull/37760
+#   https://github.com/pingdotgg/t3code/pull/37040
+#   https://github.com/pingdotgg/t3code/pull/37814
+#   https://github.com/pingdotgg/t3code/pull/19274
+#   https://github.com/pingdotgg/t3code/pull/19270
+#   https://github.com/pingdotgg/t3code/pull/19261
+#   https://github.com/pingdotgg/t3code/pull/19260
+#   https://github.com/pingdotgg/t3code/pull/19259
+#   https://github.com/pingdotgg/t3code/pull/39232
+#   https://github.com/pingdotgg/t3code/pull/39621
+#   https://github.com/pingdotgg/t3code/pull/39351
+#   https://github.com/pingdotgg/t3code/pull/39159
+#   https://github.com/pingdotgg/t3code/pull/38190
+#   https://github.com/pingdotgg/t3code/pull/38269
+#   https://github.com/pingdotgg/t3code/pull/37968
+#   https://github.com/pingdotgg/t3code/pull/38205
+#   https://github.com/pingdotgg/t3code/pull/38101
+#   https://github.com/pingdotgg/t3code/pull/38069
+#   https://github.com/pingdotgg/t3code/pull/38019
+#   https://github.com/pingdotgg/t3code/pull/38085
+#   https://github.com/pingdotgg/t3code/pull/37971
+#   https://github.com/pingdotgg/t3code/pull/37963
+#   https://github.com/pingdotgg/t3code/pull/38425
+#   https://github.com/pingdotgg/t3code/pull/38537
+#   https://github.com/pingdotgg/t3code/pull/38489
+#   https://github.com/pingdotgg/t3code/pull/38487
+#   https://github.com/pingdotgg/t3code/pull/38423
+#   https://github.com/pingdotgg/t3code/pull/38431
+#   https://github.com/pingdotgg/t3code/pull/38508
+#   https://github.com/pingdotgg/t3code/pull/38263
+#   https://github.com/pingdotgg/t3code/pull/38387
+#   https://github.com/pingdotgg/t3code/pull/38383
+#   https://github.com/pingdotgg/t3code/pull/38309
+#   https://github.com/pingdotgg/t3code/pull/38657
+#   https://github.com/pingdotgg/t3code/pull/38654
+#   https://github.com/pingdotgg/t3code/pull/38256
+#   https://github.com/pingdotgg/t3code/pull/38282
+#   https://github.com/pingdotgg/t3code/pull/38771
+#   https://github.com/pingdotgg/t3code/pull/38356
 #   plugins/issue-tracker/plugin.json (settings, permissions, page, shipped flow, node types)
 #   plugins/issue-tracker/flows/triage.json (shipped opened-issue triage flow)
 #   plugins/issue-tracker/mc/issue_tracker.ex (looking, triage runs, proposals, implementing)
@@ -56,6 +101,15 @@ Feature: Issue tracker
       When the tracker looks at GitHub
       Then #7 and #9 are listed with their titles, authors and labels
 
+    # Upstream #39159: a project cloned from a fork listed only the repository it was forked from.
+    @backlog @mc @desktop
+    Scenario: A project cloned from a fork lists the issues of both repositories
+      Given the project "fork" has the origin "ana/api" and the upstream "acme/api", both on GitHub
+      When the user opens the Issues page
+      Then the open issues of "acme/api" and of "ana/api" are listed
+      And an issue of either can be opened and commented on
+      But an origin on another host, or on another port of the same host, is not followed with it
+
     @mc @desktop
     Scenario: A repository GitHub cannot be read for says so, and the rest still list
       Given "issue-tracker" also follows "acme/web"
@@ -65,12 +119,62 @@ Feature: Issue tracker
       Then #7 and #9 are listed with their titles, authors and labels
       And the tracker says "acme/web" could not be read
 
+    # Upstream #19261: issues of repositories on GitLab, Azure DevOps and Forgejo.
+    @mc @desktop @mobile @backlog
+    Scenario Outline: Issues of a repository on <host> are listed and worked on
+      Given "issue-tracker" follows the project "web", whose remote is on <host>
+      When the tracker looks at <host>
+      Then the open <issues> of "web" are listed beside GitHub's
+      And the user can comment on one, close it and reopen it, through the sign-in pull requests use
+
+      Examples:
+        | host          | issues      |
+        | GitLab        | issues      |
+        | Azure DevOps  | work items  |
+        | Forgejo       | issues      |
+
+    # Upstream #37814: the phone connects Linear and picks each project's team too.
+    # Upstream #19274: Linear, a tracker that is no git host, is connected with an API key and bound to a project by team.
+    @mc @desktop @mobile @backlog
+    Scenario: A Linear team's issues are listed with the project they are bound to
+      Given the user connected Linear with an API key and bound the project "api" to the team "ENG"
+      When the user opens the Issues page
+      Then the open issues of "ENG" are listed beside the GitHub issues of "acme/api"
+      And the user can comment on one and close it
+      But a change to an issue of a team no project is bound to is refused
+
+    # Upstream #19274: the key is kept as a secret and can be replaced or removed.
+    @mc @desktop @mobile @backlog @priority-high
+    Scenario: The Linear API key is kept as a secret and can be taken back
+      Given the user connected Linear with an API key
+      Then the key is not in the settings file nor in anything a client receives
+      When the user disconnects Linear
+      Then the key is deleted and no Linear issues are listed
+      And the user can connect again with another key
+
+    # Upstream #19261: Azure DevOps keeps work items by project, not by repository.
+    @mc @backlog @priority-low
+    Scenario: Work items shared by several Azure DevOps repositories are listed once
+      Given two projects on the MC are checkouts of two repositories of one Azure DevOps project
+      When the tracker looks at Azure DevOps
+      Then each open work item of that Azure DevOps project is listed once
+      And a work item in a state the project counts as finished is listed as closed
+
     @mc @desktop
     Scenario: Looking again is the user's to ask for
       Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
       And the tracker has looked at GitHub
       When the user asks the plugin to look now
       Then the tracker looks at GitHub again
+
+    # Upstream #38986: a finished state added to an Azure DevOps project was not known until a restart.
+    @backlog @mc @desktop @mobile @priority-low
+    Scenario: Looking again at Azure DevOps work items uses the states the project has now
+      Given the closed work items of an Azure DevOps project are listed
+      And the project gained the finished state "Released" and a work item was moved to it
+      When the user asks for the list again
+      Then that work item is among the closed ones
+      But when Azure DevOps cannot say which states the project has, the user is told so
 
     @desktop
     Scenario: The queue lists the highest priority first
@@ -95,11 +199,100 @@ Feature: Issue tracker
       When the user searches the queue for "#7"
       Then only #7 is listed
 
+    # Upstream #19260: the list can be narrowed to open or closed issues and to the user's own.
+    @mc @desktop @mobile @backlog
+    Scenario Outline: The queue can be narrowed to <kind>
+      Given "issue-tracker" follows "acme/api" and "acme/web"
+      When the user narrows the queue to <kind>
+      Then only those are listed, from both repositories
+      And scrolling on loads further pages of each repository
+
+      Examples:
+        | kind                             |
+        | closed issues                    |
+        | issues assigned to the user      |
+        | issues the user opened           |
+        | issues that mention the user     |
+
+    # Upstream #37760: the list can be filtered by labels and assignee and sorted by when issues were opened.
+    @mc @desktop @mobile @backlog
+    Scenario: The queue is narrowed by labels and by assignee
+      Given the open issues of "acme/api" carry the labels "bug" and "docs" and are assigned to "dana" and "lee"
+      When the user narrows the queue to the labels "bug" and "docs" and the assignee "dana"
+      Then only issues that carry both labels and are assigned to "dana" are listed, on every host
+      And the labels and people to choose from can be searched by typing
+      And ordering by when issues were opened keeps that narrowing
+
     @mc @desktop
     Scenario: An issue opens with its body and where it stands
       Given "acme/api" has the open issue #7, blocked by #5, in the milestone "Beta"
       When the user opens #7
       Then they get #7 with its body, milestone and the issue blocking it
+
+    # Upstream #39000: a refresh the host refused took the older comments away.
+    @backlog @desktop @mobile
+    Scenario: A refresh of an issue that fails keeps the older comments already loaded
+      Given the user opened issue #7 and loaded its older comments
+      When the user refreshes the issue and the host answers that its rate limit is used up
+      Then the user is told why the refresh failed
+      And the older comments are still shown
+
+    # Upstream #19260: the issue panel shows the description, the linked pull requests and the activity.
+    @desktop @mobile @backlog
+    Scenario: An issue shows its conversation and the pull requests linked to it
+      Given #7 of "acme/api" has two comments, was relabelled, and pull request #12 closes it
+      When the user opens #7
+      Then its comments and what happened to it are shown in order
+      And pull request #12 is named with its state, and opens from there
+
+    # Upstream #37040: the phone shares one tab between pull requests and issues.
+    @mobile @backlog @priority-low
+    Scenario: The phone switches between pull requests and issues in one place
+      Given the user last looked at pull requests on the phone
+      When the user switches that page to issues
+      Then the issues of every connected machine are listed
+      And the phone opens on issues there the next time, also after it is started again
+      And following a link to a pull request switches it back
+
+    # Upstream #19259: issues can be commented on, edited, closed, reopened and reacted to.
+    @mc @desktop @mobile @backlog
+    Scenario Outline: The user <acts> an issue without leaving HAL-C2
+      Given the user has #7 of "acme/api" open
+      When the user <acts> it
+      Then GitHub <result>, and the open issue shows it
+      And a change GitHub refuses is taken back with the reason
+
+      Examples:
+        | acts         | result                                   |
+        | comments on  | has the comment under the user's account |
+        | edits        | has the new title and description        |
+        | labels       | has the label on #7                      |
+        | assigns      | has the assignee on #7                   |
+        | reacts to    | has the reaction on #7                   |
+
+    # Upstream #37930: an issue moves between its tracker's own states instead of only open and closed.
+    @mc @desktop @mobile @backlog
+    Scenario Outline: An issue on <tracker> moves between that tracker's own states
+      Given the user has an open issue on <tracker>
+      When the user changes its state
+      Then the states offered are <states>, and the chosen one is set on <tracker>
+      And an agent can set the same states by name, and is refused a state the issue does not have
+
+      Examples:
+        | tracker      | states                                                 |
+        | GitHub       | Open, Completed, Not planned and Duplicate             |
+        | GitLab       | Open and Closed                                        |
+        | Forgejo      | Open and Closed                                        |
+        | Linear       | those of the team's workflow, in its order             |
+        | Azure DevOps | those of the work item's own type                      |
+
+    # Upstream #19259: an issue outside a project's own repository can be read but not changed.
+    @mc @desktop @mobile @backlog
+    Scenario: An issue of a repository no project is on can only be read
+      Given no project on the MC is a checkout of "other/lib"
+      When the user opens #3 of "other/lib" from a link
+      Then its body and comments are shown
+      And nothing offers to change it, and the MC refuses a change asked for anyway
 
     # The page's QML tests cover this (tst_IssuesNarrow); the feature runners have no step
     # that narrows a plugin's page.
@@ -109,6 +302,267 @@ Feature: Issue tracker
       And "acme/api" has the open issue #7 "Add limits"
       When the user opens #7
       Then its body and buttons are shown under the list of issues
+
+    # Upstream #38256: the Issues page showed every project's issues at once.
+    @mc @desktop @backlog
+    Scenario: The queue can be narrowed to one project
+      Given "issue-tracker" follows "acme/api" and "acme/web", each with a project on the MC
+      When the user narrows the queue to the project "api"
+      Then only issues of "acme/api" are listed
+      And the queue is still narrowed to "api" when the user comes back to it
+      And a chosen project the client can no longer see is named as unavailable, not dropped
+
+    # Upstream #38799: the list showed one project or all; the choice of one became a set to hide.
+    @mc @desktop @backlog
+    Scenario: The user hides the projects whose issues they do not want to see
+      Given "issue-tracker" follows "acme/api", "acme/web" and "acme/docs", each with a project on the MC
+      When the user hides the project "docs" from the queue
+      Then only issues of "acme/api" and "acme/web" are listed, also after the app restarts
+      And a project added to the MC later is listed
+      When the user hides every project
+      Then no issues are read and the user is offered to show all projects again
+
+    # Upstream #38654: Retry restarted every machine's listing and threw away one still on its way.
+    @desktop @backlog @priority-low
+    Scenario: Trying a failed queue again leaves the other machines' queues alone
+      Given the issues of "studio" could not be read and those of "laptop" are still being read
+      When the user tries again
+      Then only the issues of "studio" are asked for again
+      And those of "laptop" show as soon as the read already under way finishes
+
+    # Upstream #38657: Post comment did nothing while an older page of comments was loading.
+    @mobile @backlog @priority-low
+    Scenario: A comment on an issue is posted while older comments still load
+      Given the user opened #7 of "acme/api" on the phone and its older comments are still loading
+      When the user posts the comment "Seen on main too"
+      Then the comment is posted and shown in the activity of #7
+      And a failure to load older comments is told apart from a failure to post
+
+    # Upstream #38309: the shortcut shown on the panel's button did nothing on the Issues page.
+    @backlog @desktop
+    Scenario: The right panel's shortcut works on the Issues page
+      Given the user has #7 open in the right panel of the Issues page
+      When the user presses the right panel's shortcut
+      Then the right panel closes and the queue stays
+      When the user presses the shortcut again
+      Then #7 is shown in the right panel again
+
+    # Upstream #38383: GitLab refused the whole read over a field it does not have, so no GitLab issue opened.
+    @backlog @mc @desktop
+    Scenario: A GitLab issue opens with its description and reactions
+      Given the project "runner" is hosted on gitlab.com and its issue #40509 has comments and reactions
+      When the user opens the GitLab issue #40509
+      Then its description, its comments and the reactions on both are shown
+
+    # Upstream #39621: GitLab before 16.1 does not know reactions on comments, and no issue opened.
+    @backlog @mc @desktop
+    Scenario: An issue on an older self-managed GitLab opens without its comments' reactions
+      Given the project "runner" is hosted on a self-managed GitLab older than 16.1
+      When the user opens an issue of it that has comments
+      Then its description and comments are shown, without reactions on the comments
+      But a sign-in or rate limit error is still reported
+
+    # Upstream #38387: a project whose work item types carry large form layouts failed with an unreadable response.
+    @backlog @mc @desktop
+    Scenario: Azure DevOps work items are listed whatever the size of the project's form layouts
+      Given an Azure DevOps project with 30 work item types whose form layouts take 2 MB
+      When the user opens the Issues page
+      Then the project's open work items are listed
+
+    # Upstream #38263: a remote on a legacy host, or of a project named after its repository, was called unsupported.
+    @backlog @mc @desktop
+    Scenario Outline: The work items of an Azure DevOps project are found from any of its remote addresses
+      Given the project's remote is "<remote>"
+      When the user opens the Issues page
+      Then the work items of the Azure DevOps project "Web" are listed
+      And a work item's link with or without "DefaultCollection" opens that work item in the project
+
+      Examples:
+        | remote                                                  |
+        | https://dev.azure.com/acme/_git/Web                     |
+        | https://acme.visualstudio.com/Web/_git/shop             |
+        | https://acme.visualstudio.com/_git/Web                  |
+        | https://acme.visualstudio.com/DefaultCollection/_git/Web |
+        | acme@vs-ssh.visualstudio.com:v3/acme/Web/shop           |
+
+    # Upstream #38508: returning to the window cancelled a list still loading, which could take half a minute, and began it again.
+    @backlog @desktop
+    Scenario: Coming back to the window does not start a loading queue over
+      Given the queue of 13 Azure DevOps projects is still loading
+      When the user leaves the window and comes back to it
+      Then the load goes on from where it was and the queue fills in
+      And once it is loaded, coming back to the window refreshes it
+
+    # Upstream #38508: every list read each Azure DevOps project's work item states again.
+    @backlog @mc @priority-low
+    Scenario: Listing Azure DevOps work items again reuses what is known of the project
+      Given the MC listed the work items of an Azure DevOps project a minute ago
+      When the MC lists them again
+      Then the work items are read again
+      But the project's work item states are not, until ten minutes have passed
+
+    # Upstream #39738: a Bug keeps its text in Repro Steps, and read as having no description.
+    @backlog @mc @desktop
+    Scenario: An Azure DevOps Bug opens with its repro steps
+      Given an Azure DevOps Bug whose description is empty and whose repro steps say "Open the cart twice"
+      When the user opens it, or an agent reads it
+      Then its text is "Open the cart twice"
+
+    # Upstream #39738: an edit went to a description the Bug's form does not show.
+    @backlog @mc @desktop
+    Scenario: Editing an Azure DevOps Bug's text changes its repro steps
+      Given an Azure DevOps Bug whose text is kept in its repro steps
+      When its text is changed from HAL-C2
+      Then Azure DevOps shows the new text under the Bug's repro steps
+      And its description is still empty
+
+    # Upstream #38431: every page of all issues first asked the host who was signed in, doubling the requests.
+    @backlog @mc @priority-low
+    Scenario: Listing everyone's issues does not ask the host who is signed in
+      Given "acme/api" has two pages of open issues
+      When both pages are listed without narrowing them to the user's own
+      Then GitHub gets one request for each page and none for the signed-in account
+      But a list narrowed to the issues assigned to the user asks for the account
+
+    # Upstream #38423: retrying one repository's filter options read every repository's again.
+    @backlog @desktop @mobile @priority-low
+    Scenario: Retrying the queue's filter choices asks only the repositories that failed
+      Given the labels of "acme/api" are offered as filters and those of "acme/web" could not be read
+      When the user retries the filter choices twice in a row
+      Then only "acme/web" is asked for its labels, once
+      And the labels of "acme/api" stay offered
+
+    # Upstream #38487: only the first twenty pull requests that close an issue were read.
+    @backlog @mc @desktop
+    Scenario: An issue names every pull request that closes it
+      Given 21 pull requests are linked as closing #7
+      When the user opens #7
+      Then all 21 pull requests are named with it
+
+    # Upstream #38489: older comments asked for before a refresh came back after it.
+    @backlog @desktop @mobile
+    Scenario: Refreshing an issue clears the older comments loaded before it
+      Given the user is loading an older page of the comments on #7
+      When the user refreshes #7 and the older page arrives afterwards
+      Then only the refreshed comments are shown
+      And older comments can be loaded again once the refresh is done
+
+    # Upstream #38537: a refresh that failed looked as if it had worked.
+    @backlog @desktop @mobile
+    Scenario: An issue that could not be refreshed says why
+      Given the user has #7 open
+      When the user refreshes #7 and GitHub answers that its rate limit is exceeded
+      Then #7 stays as it was read before, with a notice that says the rate limit is exceeded
+      And the notice goes away when the user refreshes again
+
+    # Upstream #38425: given a Linear link, the issue was read twice, and a rate limit on the second read failed the agent's call.
+    @backlog @mc @priority-low
+    Scenario: An agent given a Linear issue's link reads the issue once
+      Given the MC is connected to the Linear workspace "acme"
+      When an agent reads or links the issue at "https://linear.app/acme/issue/ENG-12"
+      Then Linear gets one request for the issue
+      And the agent is given the issue
+
+    # Upstream #39809: searching for one team's issue also found the same number of every other team.
+    @backlog @mc @desktop @mobile @priority-low
+    Scenario: A Linear identifier finds the issue of the team it names
+      Given the queue follows the Linear teams "ENG" and "OPS", each with an issue 42
+      When the user searches the queue for "eng-42"
+      Then "ENG-42" is listed and "OPS-42" is not
+      And an issue that mentions "ENG-42" in its title is listed too
+      But searching for "42" lists both
+
+    # Upstream #37963: an issues filter setup had to be rebuilt by hand every time.
+    @backlog @desktop @mobile
+    Scenario: A filtered issue queue is saved as a named view and restored
+      Given the user narrowed the queue to closed issues assigned to them that mention "crash"
+      When the user saves the queue's view as "Issues Assigned to Me"
+      And the user clears the filters and then chooses "Issues Assigned to Me"
+      Then the queue's search, filters and sort order are as they were saved
+      And the issue that was open stays open
+      And the saved view can be updated, renamed and deleted
+
+    # Upstream #37971: a search with no matches emptied the label and assignee filters, so the user
+    # could not change them to find something.
+    @backlog @mc @desktop @mobile
+    Scenario: The issue filters keep their choices when nothing matches
+      Given "acme/api" has open issues with the labels "bug" and "docs", assigned to "dana" and "lee"
+      When the user searches the queue for "zzz" and nothing matches
+      Then the label filter still offers "bug" and "docs"
+      And the assignee filter still offers "dana" and "lee"
+
+    # Upstream #38085: choosing one tracker removed every other one from the menu until All was chosen.
+    @backlog @mc @desktop @mobile
+    Scenario: Choosing one tracker keeps the others on offer
+      Given "issue-tracker" follows repositories on GitHub and on GitLab
+      When the user narrows the queue to GitHub
+      Then only GitHub's issues are listed
+      And GitLab is still offered as a tracker to narrow to
+
+    # Upstream #38019: the Azure CLI failed on the call that read the work items, so the list was an error.
+    # Upstream #38069: an organization without a profile service failed on looking up who is signed in.
+    @backlog @mc @desktop @mobile @priority-low
+    Scenario Outline: The work items of an Azure DevOps project are listed
+      Given "issue-tracker" follows a project on Azure DevOps with the open work item 1 "Ship it"
+      And the user is signed in to <organization>
+      When the tracker looks at Azure DevOps
+      Then work item 1 is listed with its title, and no error is shown
+
+      Examples:
+        | organization                                             |
+        | an organization that can say who the user is             |
+        | an organization that has no profile service to ask       |
+
+    # Upstream #38101: GitLab answered the notes in pages shorter than asked for, which was taken for the
+    # end, so a close, an assignment or a rename after the first page was never shown.
+    @backlog @mc @desktop @mobile
+    Scenario: A long GitLab issue shows everything that happened to it
+      Given a GitLab issue has 100 comments and was then closed, reopened, assigned and renamed
+      When the user opens the issue and loads its older comments
+      Then the closing, the reopening, the assignment and the new title are all in its history, in order
+
+    # Upstream #38205: each environment holding the repository listed its issues again.
+    @backlog @desktop @mobile
+    Scenario: An issue two machines follow is listed once
+      Given this machine is clustered with "studio", which is connected
+      And "issue-tracker" follows "acme/api" on both machines
+      When the user opens the Issues page
+      Then each open issue of "acme/api" is listed once
+      And two issues called "ENG-1" in different Linear workspaces are both listed
+
+    # Upstream #37968: agents could read a Linear issue by its key but not by its web address.
+    @backlog @mc
+    Scenario: An agent reads a Linear issue by its web address
+      Given the project "api" is bound to the team "ENG" of the Linear workspace "acme"
+      When an agent of "api" asks for "https://linear.app/acme/issue/ENG-7/add-limits"
+      Then it gets issue ENG-7
+      When it asks for issue ENG-7 of the Linear workspace "other" by its web address
+      Then it is refused, and ENG-7 of "acme" is not given in its place
+
+    # Upstream #19270: agents get tools to list, read, file, comment on, close and link issues.
+    @mc @backlog
+    Scenario: An agent works with issues through HAL-C2's tools
+      Given a thread runs in the project "api"
+      When its agent lists the open issues, reads #7, files a new issue, comments on it and closes it
+      Then each is done on GitHub for "acme/api" and answered with the issue as it then is
+      And an issue the agent links to its thread is listed on the thread
+      But an agent that may not change source control can only list and read
+
+    # Upstream #38269: an issue address on a GitHub Enterprise server whose name does not hold "github"
+    # was not recognised, by agents or in the thread.
+    @backlog @mc @desktop @mobile
+    Scenario: An issue's web address on a company's GitHub server opens the issue
+      Given the project "api" has the remote "code.acme.test/acme/web" and the GitHub CLI is signed in to "code.acme.test"
+      When an agent asks for the issue "https://code.acme.test/acme/web/issues/7"
+      Then it gets issue 7 with its body and comments
+      And following that address in the thread opens the issue in HAL-C2
+
+    # Upstream #38190: an Issues address with a malformed host filter crashed the page.
+    # Dropped: HAL-C2 has no web client, and its Issues page is not opened by an address with filters.
+    @dropped @desktop
+    Scenario: An Issues address with a malformed filter still opens the page
+      When the user opens the Issues page from an address whose host filter is not a host
+      Then the page opens without that filter
 
   Rule: Triage agents propose; the user decides what reaches GitHub
 
@@ -335,6 +789,49 @@ Feature: Issue tracker
       Given an implementing thread on #7 whose turn has finished
       Then #7 shows its implementing thread done
 
+    # Upstream #19270: a thread can hold links to issues, made and removed by hand.
+    @mc @desktop @mobile @backlog
+    Scenario: An issue is linked to the thread it is open beside and unlinked again
+      Given #7 of "acme/api" is open beside the thread "Add limits"
+      When the user links #7 to the thread
+      Then the details of "Add limits" list #7 "Add limits" beside its pull requests
+      When the user unlinks it
+      Then the thread no longer lists #7
+
+    # Upstream #19270: a link to an issue opens it in the app.
+    @desktop @mobile @backlog
+    Scenario Outline: A link to an issue opens the issue in HAL-C2
+      Given <place> links to #7 of "acme/api"
+      When the user follows the link
+      Then #7 opens <where>, and an issue that is already open is brought forward instead
+
+      Examples:
+        | place                              | where               |
+        | a message in a thread of "api"     | beside the thread   |
+        | the text of a pull request         | on the Issues page  |
+
+    # Upstream #37040: a bare number is asked of the host, which numbers issues and pull requests together.
+    @desktop @mobile @backlog
+    Scenario Outline: A bare number opens the issue or the pull request it is
+      Given a message in a thread of "api" mentions "#12", which is <what> on GitHub
+      When the user follows it
+      Then <what> opens in HAL-C2
+
+      Examples:
+        | what           |
+        | an issue       |
+        | a pull request |
+
+    # Upstream #39351: several issues linked to one thread had a neutral badge though one of them was
+    # open.
+    @backlog @desktop @priority-low
+    Scenario: Several issues linked to a thread show as open while one of them is
+      Given a thread is linked to the completed issue #5 and the open issue #7
+      Then the thread's row in the sidebar shows its issues as open
+      When #7 is completed too
+      Then the row shows them as completed
+      But while the state of its issues is not known yet, the row names no state
+
     @mc
     Scenario: Implementing the same issue again starts fresh work
       Given an implementing thread on #7 whose turn has finished
@@ -354,6 +851,50 @@ Feature: Issue tracker
       When the user asks to implement #3 of "acme/web"
       Then no implementing thread starts
       And the user is told to add a checkout of "acme/web" as a project
+
+    # Upstream #38356: agents were told to link the pull requests they worked on, not the issues.
+    @mc @backlog
+    Scenario: An agent links the issue it takes on to its thread
+      Given the agent of a thread in "api" can link issues
+      When the agent takes on #7 of "acme/api" or files a new issue, also through a command
+      Then that issue is linked to the thread
+      But an issue it only reads or mentions is not
+
+    # Upstream #38771: an issue showed only its link to the thread it was opened beside.
+    @mc @desktop @mobile @backlog
+    Scenario: An issue shows every thread it is linked to
+      Given #7 of "acme/api" is linked to an active, a settled and an archived thread
+      When the user opens #7
+      Then it lists the three threads, the one active last first
+      And choosing one opens that thread
+      When another thread links #7
+      Then the list shows it without opening #7 again
+
+    # Upstream #38771: an issue opened from the Issues page could not be linked to a thread at all.
+    @desktop @backlog
+    Scenario: An issue is linked to a thread chosen on the Issues page
+      Given the user opened #7 of "acme/api" on the Issues page, with no thread beside it
+      When the user links #7 and picks the thread "Add limits"
+      Then "Add limits" shows #7 among its linked issues
+      And the user can unlink it from "Add limits" again
+
+    # Upstream #38282: a thread's linked issues were harder to find than its pull requests.
+    @desktop @backlog
+    Scenario: A thread shows its linked issues beside its pull requests
+      Given the thread "Add limits" links pull request #12 and the open issue #7 "Add limits" of "acme/api"
+      When the user looks at "Add limits" in the thread list, its details and its linked items
+      Then each shows #7 and that it is open, beside pull request #12
+      When #7 was closed on GitHub and the user opens it from there
+      Then it shows as closed everywhere in the client
+
+    # Upstream #39232: every linked issue took its own row in the thread details.
+    @desktop @backlog @priority-low
+    Scenario: Thread details show the first linked issue and fold the others
+      Given the thread "Add limits" links the issues #7, #8 and #9 of "acme/api"
+      When the user looks at the details of "Add limits"
+      Then #7 is shown with a way to show 2 more
+      When the user shows them
+      Then all three issues are shown with a way to show fewer
 
   Rule: Settings the plugin refuses stay unsaved
 

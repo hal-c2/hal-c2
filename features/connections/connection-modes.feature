@@ -1,4 +1,19 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39184
+#   https://github.com/pingdotgg/t3code/pull/39807
+#   https://github.com/pingdotgg/t3code/pull/39802
+#   https://github.com/pingdotgg/t3code/pull/29428
+#   https://github.com/pingdotgg/t3code/pull/30616
+#   https://github.com/pingdotgg/t3code/pull/35268
+#   https://github.com/pingdotgg/t3code/pull/37150
+#   https://github.com/pingdotgg/t3code/pull/38208
+#   https://github.com/pingdotgg/t3code/pull/38184
+#   https://github.com/pingdotgg/t3code/pull/35307
+#   https://github.com/pingdotgg/t3code/pull/33199
+#   https://github.com/pingdotgg/t3code/pull/37840
+#   https://github.com/pingdotgg/t3code/pull/31396
+#   https://github.com/pingdotgg/t3code/pull/37818
+#   https://github.com/pingdotgg/t3code/pull/34742
 #   https://github.com/pingdotgg/t3code/pull/35874
 #   https://github.com/pingdotgg/t3code/pull/35771
 #   https://github.com/pingdotgg/t3code/pull/35779
@@ -206,6 +221,14 @@ Feature: How clients reach an environment
     When the user adds it as an SSH environment
     Then the server is downloaded to the host's runtime folder before it starts
 
+  # Upstream #39184: a home linked to a folder that does not exist yet, as on shared network homes, stopped the launch.
+  @backlog @desktop
+  Scenario: An SSH launch makes the folder that the host's HAL-C2 folder links to
+    Given the HAL-C2 folder on the host is a symbolic link to a folder that does not exist yet
+    When the user adds the host as an SSH environment
+    Then the missing folder is made and the server is installed in it
+    And the environment connects
+
   # Upstream #15630: discovery listed both a configured alias and its known-hosts address.
   @backlog @desktop
   Scenario: A configured SSH host is suggested by its alias only
@@ -258,12 +281,34 @@ Feature: How clients reach an environment
     Then the host runs version "1.4.0" of the server
     And the host needs neither Node nor a compiler for it
 
+  # Upstream #35268: a host whose own install matched the app still had to run a downloaded one,
+  # which cannot start on every Linux.
+  @backlog @desktop @priority-low
+  Scenario: An SSH host that already has the app's version runs its own install
+    Given the desktop app is version "1.4.0" and "hal-c2" on the host's path is version "1.4.0"
+    When the user adds the host as an SSH environment
+    Then the host runs its own "hal-c2" and nothing is downloaded to it
+    But a host whose "hal-c2" is another version runs the app's version from a download
+
   @backlog @desktop
   Scenario: After an app update an SSH host is launched on the new release
     Given an SSH environment whose host last ran version "1.3.0"
     And the desktop app is now version "1.4.0"
     When the app reconnects to the environment
     Then the host runs version "1.4.0" of the server
+
+  # Upstream #29428: two desktop apps on different releases replaced each other's server on the host at every connect.
+  @backlog @desktop @priority-high
+  Scenario Outline: An SSH host's running server is replaced only by a newer app
+    Given the host runs a server of version <running> that a desktop app launched, with an agent at work
+    When a desktop app of version <app> connects to the host
+    Then <result>
+
+    Examples:
+      | running | app   | result                                                       |
+      | 1.4.0   | 1.3.0 | it uses the running server and the agent goes on working     |
+      | 1.4.0   | 1.4.0 | it uses the running server and the agent goes on working     |
+      | 1.3.0   | 1.4.0 | the server is replaced with version 1.4.0                    |
 
   @backlog @desktop @priority-high
   Scenario: An SSH launch reuses a server already running on the host
@@ -321,6 +366,14 @@ Feature: How clients reach an environment
     When the user connects to the SSH environment
     Then the connection fails saying the server did not become ready
 
+  # Upstream #39807: a server that was shutting down held every reconnect for a minute.
+  @backlog @desktop
+  Scenario: Connecting to an SSH host whose server is shutting down does not wait for it
+    Given the server on the host has closed its port but has not exited yet
+    When the user connects to the SSH environment
+    Then a new server is started once the old one exits
+    But when the old one has not exited within seconds, connecting fails naming the process that is still shutting down
+
   # Upstream #19666: retrying an interrupted SSH pairing started a second setup on a slow host.
   @backlog @desktop @priority-low
   Scenario: Retrying an interrupted SSH connection finishes the setup already under way
@@ -359,6 +412,16 @@ Feature: How clients reach an environment
     When the user connects to it
     Then the prompt asks for a password or verification code
     And the code the user enters is sent to the host
+
+  # Upstream #30616: the port forward signed in anew, which a second sign-in factor always refused.
+  @backlog @desktop
+  Scenario: An SSH host with a second sign-in factor is reached over the user's open connection
+    Given the user signed in to the SSH host "build-box" in a terminal with connection sharing on
+    And a new sign-in to "build-box" would ask for a second factor
+    When the desktop app connects to "build-box"
+    Then it connects over the connection the user already has
+    And disconnecting closes the app's forward and leaves the user's connection open
+    But without an open connection the user is asked to sign in as before
 
   @backlog @desktop @priority-low
   Scenario: A password prompt that was not answered in time expires
@@ -455,6 +518,14 @@ Feature: How clients reach an environment
     Then it signs in with the session it saved for that route
     And the host has no new session for this desktop
 
+  # Upstream #39802: one slow answer closed a working tunnel and launched the server again.
+  @backlog @desktop
+  Scenario: A slow server on an SSH host keeps its tunnel
+    Given an SSH environment is connected and its server stops answering for 20 seconds
+    When the desktop app reconnects
+    Then it keeps the tunnel it has and does not launch the server again
+    But a tunnel whose server is gone is replaced
+
   # Upstream #20445: a session that can no longer be used is replaced by pairing once.
   @backlog @desktop
   Scenario Outline: An SSH environment whose saved session cannot be used pairs once more
@@ -483,6 +554,15 @@ Feature: How clients reach an environment
     Given a saved SSH environment whose host now runs a different environment
     When the desktop app reconnects
     Then the connection fails before pairing or sending the saved session
+
+  # Upstream #37818: adding an SSH host without naming an environment could add a route to one already saved.
+  @backlog @desktop
+  Scenario: An SSH host that turns out to be a saved environment is not added behind the user's back
+    Given the client has saved the environment "devbox" without an SSH route
+    When the user adds an SSH host as a new environment and it answers as "devbox"
+    Then the host is not added, and the user is told "devbox" is already saved
+    And "devbox" keeps the routes it had
+    But adding the same host as a route from "devbox" itself is accepted
 
   # Legacy: apps/desktop/src/ipc/methods/sshEnvironment.ts (DesktopSshEnvironmentRequestError)
   @backlog @desktop @priority-low
@@ -581,6 +661,27 @@ Feature: How clients reach an environment
     When the user adds it as an SSH environment
     Then the connection fails saying the checksum does not match
     And the host is left without that server install
+
+  # Upstream #37150: a good download was refused when the host's home folder had a line break in its name.
+  @backlog @desktop @priority-low
+  Scenario: A good server download is accepted whatever the host's home folder is called
+    Given a host that has never run HAL-C2 and whose home folder has a line break in its name
+    When the user adds it as an SSH environment
+    Then the download is checked against its published checksum and installed
+
+  # Upstream #31396: the desktop never passed a release mirror on, so an SSH host behind a network that blocks GitHub could not be set up.
+  @backlog @desktop @priority-low
+  Scenario Outline: An SSH host downloads the server from the release mirror the user set
+    Given the release mirror "https://mirror.example/hal-c2" is set <where>
+    And a host that has never run HAL-C2 and cannot reach GitHub
+    When the user adds it as an SSH environment
+    Then the host downloads the server and its checksums from the mirror
+    And the download is still checked against its checksum
+
+    Examples:
+      | where                                        |
+      | in the environment the desktop app starts in |
+      | in the user's login shell                    |
 
   # Legacy: packages/ssh/src/tunnel.ts (the runner script: executable does not run on this host)
   @backlog @desktop @priority-low
@@ -734,6 +835,18 @@ Feature: How clients reach an environment
     And the client saves the new ones as routes marked as found automatically, ranked by kind
     And a loopback-only MC reports none
 
+  # Upstream #34742: an MC told to listen on its Tailscale IPv6 address reported no address at all.
+  @mc @backlog @priority-low
+  Scenario Outline: An MC told to listen on its Tailscale <family> address reports it as a tailnet route
+    Given an MC told to listen only on its Tailscale <family> address "<address>"
+    When a client asks the MC for its configuration
+    Then the MC reports the one tailnet route "<route>"
+
+    Examples:
+      | family | address             | route                             |
+      | IPv6   | fd7a:115c:a1e0::1   | http://[fd7a:115c:a1e0::1]:3780/  |
+      | IPv4   | 100.101.245.32      | http://100.101.245.32:3780/       |
+
   # Upstream #15468: clients learn an environment's LAN and tailnet addresses
   @shared @backlog-desktop @backlog-mobile
   Scenario: A learned route follows the host's address
@@ -761,6 +874,18 @@ Feature: How clients reach an environment
     When the client keeps checking for a better route
     Then the LAN route is checked again after 2, 4, 8, 16 and then every 30 minutes
     And a route that answers is checked on the usual schedule again
+
+  # Upstream #33199: a route whose sign-in had expired looked healthy while the client quietly used another.
+  @backlog @shared @priority-high
+  Scenario: A route whose host refused this device's sign-in says so
+    Given an environment has a LAN route and a tailnet route, each paired on its own
+    And the host no longer accepts this device's sign-in on the LAN route
+    When the client connects
+    Then it connects over the tailnet route
+    And the LAN route is marked as refused, saying to pair that address again
+    When the user pairs it again
+    Then the mark is gone
+    But a route that is only unreachable is not marked as refused
 
   # Upstream #27101
   @backlog @shared @priority-low
@@ -856,6 +981,35 @@ Feature: How clients reach an environment
     And that file names the host "build"
     When the user looks for an SSH host to add
     Then "build" is suggested
+
+  # Upstream #38184: OpenSSH matches Host patterns byte by byte, so "svc?x" does not match "svcøx"; the
+  # suggestion showed another address than ssh connects to.
+  @backlog @desktop @priority-low
+  Scenario: A suggested SSH host shows the address ssh itself would use
+    Given the SSH config gives "svc?x" the address "wrong.example.com" and then "svcøx" the address "right.example.com"
+    When the user looks for an SSH host to add
+    Then "svcøx" is suggested with "right.example.com"
+
+  # Upstream #38208: files a wildcard Include matched were read in another order than OpenSSH reads them,
+  # and the first address wins.
+  @backlog @desktop @priority-low
+  Scenario: Wildcard SSH includes are read in the order ssh reads them
+    Given the SSH config includes "config.d/*", and "Ｚ.conf" and "🚀.conf" there give "build" different addresses
+    When the user looks for an SSH host to add
+    Then "build" is suggested with the address in "Ｚ.conf", as "ssh -G build" answers
+
+  # Upstream #37840: a "?" in an Include matched a whole character where OpenSSH matches one byte.
+  @backlog @desktop @priority-low
+  Scenario Outline: A question mark in an SSH config include matches what OpenSSH matches
+    Given the SSH config includes "<include>"
+    And the file "teamøone.conf" names the host "build"
+    When the user looks for an SSH host to add
+    Then "build" is <suggested>
+
+    Examples:
+      | include         | suggested     |
+      | team?one.conf   | not suggested |
+      | team??one.conf  | suggested     |
   # Upstream #29264: a slow or failing SSH runtime download was masked as a generic startup timeout.
   @backlog @shared
   Scenario: A slow SSH runtime download reports its download error instead of a startup timeout
@@ -895,6 +1049,14 @@ Feature: How clients reach an environment
     When the user adds that host as an SSH environment and unpacking the release archive fails
     Then the error tells the user the remote host needs gzip to unpack the archive and to install gzip and try again
     And a host whose tar unpacks gzip internally without a separate gzip binary still succeeds
+
+  # Upstream #35307: a host without tar downloaded the whole release before failing to unpack it.
+  @backlog @desktop @priority-low
+  Scenario: SSH setup on a host without tar fails before downloading anything
+    Given an SSH host has no tar and no HAL-C2 server installed
+    When the user adds that host as an SSH environment
+    Then adding fails saying the remote host needs tar
+    And the release was not downloaded to the host
 
   # Upstream #35418: SSH tunnel readiness probes timed out at 1 second per probe, so links with
   # around a second of round-trip latency could never connect inside the 20-second budget.

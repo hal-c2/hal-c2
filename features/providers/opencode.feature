@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39134
+#   https://github.com/pingdotgg/t3code/pull/37894
+#   https://github.com/pingdotgg/t3code/pull/30932
+#   https://github.com/pingdotgg/t3code/pull/37826
+#   https://github.com/pingdotgg/t3code/pull/37829
+#   https://github.com/pingdotgg/t3code/pull/39451
+#   https://github.com/pingdotgg/t3code/pull/37319
+#   https://github.com/pingdotgg/t3code/pull/37300
+#   https://github.com/pingdotgg/t3code/pull/36519
 #   https://github.com/pingdotgg/t3code/pull/35893
 #   https://github.com/hal-c2/hal-c2/issues/4039 (a message to an idle agent that had just exited failed)
 #   https://github.com/pingdotgg/t3code/pull/36526
@@ -282,6 +291,14 @@ Feature: OpenCode
     When the user sets its URL and password on the OpenCode instance
     Then OpenCode threads run on that server
 
+  # Upstream #30932: an external OpenCode 2 server was asked for its models in a folder only the environment has.
+  # Dropped with the external server above: OpenCode threads run on a local OpenCode of their own (#1299).
+  @dropped
+  Scenario: An OpenCode 2 server on another machine lists its models
+    Given the OpenCode instance points at an OpenCode 2 server on a machine without the MC's folders
+    When the user refreshes provider status
+    Then the server's models are listed
+
   # Upstream #25230: health checks and session requests left out the configured password.
   # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so its
   # threads cannot run on a server elsewhere. The MC does check one with its password ("An OpenCode
@@ -427,6 +444,14 @@ Feature: OpenCode
     When the user opens the options for an OpenCode model
     Then the model's reasoning variants are offered
     And OpenCode's primary agents are offered with "build" as the default
+
+  # Upstream #39451: a discovered model's "xhigh" variant was shown as "Xhigh".
+  @backlog @mc @shared @priority-low
+  Scenario: OpenCode's "xhigh" reasoning variant reads "Extra High"
+    Given OpenCode reports a model with the reasoning variants "high" and "xhigh"
+    When the user opens the options for that model
+    Then the variants read "High" and "Extra High"
+    And a turn sent with "Extra High" asks OpenCode for the variant "xhigh"
 
   Scenario: OpenCode plan mode uses OpenCode's plan agent
     When the user switches an OpenCode thread to plan mode
@@ -611,6 +636,14 @@ Feature: OpenCode
     Then OpenCode Go shows its session, weekly and monthly windows
     And the user is not told "OpenCode Go could not read usage."
 
+  # Upstream #36519: OpenCode 2 reports no limits for an account with only a Go key, and that
+  # empty answer stopped the Go key from being asked.
+  @backlog
+  Scenario: OpenCode Go limits are shown for an OpenCode 2 that holds only a Go key
+    Given a local OpenCode 2 is signed in with an OpenCode Go key and no Console workspace
+    When the user opens the limits view
+    Then OpenCode Go shows its session, weekly and monthly windows
+
   # Upstream #21007: OpenCode 2 running Go through a Console API key showed "could not read usage".
   @priority-low
   Scenario: OpenCode Go limits are read through a connected Console API key
@@ -742,6 +775,17 @@ Feature: OpenCode
     When the MC opens an OpenCode session or reconnects its event stream
     Then the attempt fails after 10 seconds
     And the session is cleaned up or reconnects as it would after any failed attempt
+
+  # Upstream #39134: five stalled attempts to reopen the event stream failed every thread of a server that was only slow.
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, with no
+  # event stream to reopen (#1299).
+  @dropped
+  Scenario: A slow OpenCode server keeps its turns while its event stream is reopened
+    Given the event stream of a running OpenCode turn was lost
+    And OpenCode's server is alive but answers nothing for two minutes
+    When the server answers again
+    Then the event stream is reopened
+    And the turn ends as OpenCode's history says it did
 
   Scenario: An idle report for an earlier prompt does not end a later run
     Given two OpenCode prompts were sent close together
@@ -909,6 +953,14 @@ Feature: OpenCode
     When the user sends "/git/commit staged changes" to an OpenCode thread
     Then OpenCode runs its "git/commit" command with "staged changes"
     And a message starting with a file path such as "/Users/me/file.ts explain" is still sent as a message
+
+  # Upstream #37826: the details of attached files were added to the words passed to an OpenCode command.
+  @backlog
+  Scenario: A file attached to an OpenCode command is not written into the command's words
+    Given OpenCode offers the command "/review"
+    When the user sends "/review the last change" with "notes.txt" attached
+    Then OpenCode runs its "review" command with exactly "the last change"
+    And "notes.txt" reaches OpenCode as an attached file
 
   Scenario Outline: A slash message OpenCode cannot run as a command is sent as a message
     Given <situation>
@@ -1309,6 +1361,23 @@ Feature: OpenCode
     Then the subagent's turn fails with that error
     And the parent thread's OpenCode session is not marked as failed
 
+  # Upstream #37300: the question of a background subagent disappeared when its parent's turn ended, and the subagent waited for ever.
+  @backlog @shared @priority-high
+  Scenario: A background OpenCode subagent's question outlives its parent's turn
+    Given an OpenCode subagent running in the background asks the user "Which color?"
+    When the parent's turn ends before the user answers
+    Then the question can still be answered in the parent's thread
+    When the user answers "Red"
+    Then the subagent goes on with "Red" and reports to its parent
+
+  # Upstream #37319: dismissing that question stopped the subagent, which then read as running for ever.
+  @backlog @shared
+  Scenario: Dismissing a background OpenCode subagent's question lets the subagent carry on
+    Given an OpenCode subagent running in the background asks the user "Which color?"
+    When the user dismisses the question
+    Then the subagent is told the question was dismissed, goes on and reports to its parent
+    And dismissing a question of the thread's own turn still stops that turn
+
   Scenario Outline: OpenCode requests that cannot be carried out say why
     When <problem>
     Then the request fails with "<message>"
@@ -1539,6 +1608,16 @@ Feature: OpenCode
     Then the thread shows the goal and its state
     And the goal follows OpenCode when it changes or ends
 
+  # Upstream #37894: a goal OpenCode paused without saying so kept its turn running for good.
+  @shared @backlog @priority-high
+  Scenario: A turn ends when OpenCode has paused its goal without saying so
+    Given an OpenCode turn is working toward a goal
+    And OpenCode paused the goal, as it does when another OpenCode starts on the same data
+    When OpenCode finishes its work and answers
+    Then the turn ends and the thread no longer shows as working
+    And the goal shows as paused
+    But a goal that is still active after a reconnect keeps its turn running
+
   # Upstream 71a1c49b75a209284ea24617e6a4b0cc339390e7: OpenCode's native todowrite results became
   # checklists, through reconnects and clears, leaving failed results as tool calls.
   @shared @backlog-desktop @backlog-mobile
@@ -1548,6 +1627,14 @@ Feature: OpenCode
     Then the list shows OpenCode's latest to-dos
     And when OpenCode clears its to-dos the list is cleared
     And a failed to-do update is shown as a failed tool call
+
+  # Upstream #37829: a background report that arrived right after the answer folded the answer away behind the reply to the report.
+  @shared @backlog @priority-high
+  Scenario: OpenCode's answer stays in view when a background report follows it
+    Given an OpenCode 2 turn wrote its answer and did nothing more
+    When a background command it started reports that it ended, in the same turn, and OpenCode replies to the report
+    Then the answer stays in view, and so does the reply to the report
+    And the report is shown as a notice between them
   # Upstream #34089: OpenCode's image tool returns once it starts a job, so the call looked
   # finished before the image existed, and the outcome was lost on a reconnect.
   # Waits for OpenCode: its ACP agent never says when an image job ends.

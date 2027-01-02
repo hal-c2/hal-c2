@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37206
+#   https://github.com/pingdotgg/t3code/pull/37141
+#   https://github.com/pingdotgg/t3code/pull/37193
+#   https://github.com/pingdotgg/t3code/pull/37201
+#   https://github.com/pingdotgg/t3code/pull/37133
+#   https://github.com/pingdotgg/t3code/pull/37071
 #   https://github.com/pingdotgg/t3code/pull/36174
 #   https://github.com/pingdotgg/t3code/pull/36777
 #   https://github.com/pingdotgg/t3code/pull/34552
@@ -61,6 +67,19 @@ Feature: Links and rendering inside terminals
     Scenario: Bold, italic, underlined and reversed text keep their style
       Given a program prints bold, italic, underlined and reversed text
       Then the terminal client shows each style
+
+    # Upstream #37206: the block cursor was painted over the underline of the text below it.
+    @backlog @desktop @mobile @priority-low
+    Scenario Outline: Text under the block cursor keeps its <line>
+      Given a program prints text with the line style "<line>", a wide character among it
+      When the block cursor rests on that text
+      Then the <line> is still seen under the cursor, across both columns of a wide character
+
+      Examples:
+        | line          |
+        | underline     |
+        | overline      |
+        | strikethrough |
 
     # Upstream #34552: rounded prompt caps were drawn from the font and fell short of the cell.
     @backlog @desktop @priority-low
@@ -408,6 +427,29 @@ Feature: Links and rendering inside terminals
       Then the OSC 8 file URI opens "/tmp/report.txt"
       And the literal "file:notes.txt" resolves as a relative path in the workspace
 
+    # Upstream #37133: GNU ls --hyperlink names its own machine in each link, and those links did not open.
+    @backlog @desktop
+    Scenario Outline: A file link that names a machine opens only when it names the MC's own
+      Given the MC runs on the machine "build-box"
+      And terminal output emits an OSC 8 hyperlink to "file://<machine>/tmp/report.txt"
+      When the user activates the link
+      Then <result>
+
+      Examples:
+        | machine   | result                                       |
+        | build-box | "/tmp/report.txt" opens                      |
+        | BUILD-BOX | "/tmp/report.txt" opens                      |
+        | other-box | "/tmp/report.txt" on "build-box" is not opened |
+
+    # Upstream #37201: a file link to a name ending in a colon and a number opened the neighbouring file at that line.
+    @backlog @desktop @priority-low
+    Scenario: A file link to a name that ends in a number opens that very file
+      Given the folder holds the files "report" and "report:12"
+      And terminal output emits an OSC 8 file link to "report:12"
+      When the user activates the link
+      Then "report:12" opens, not "report" at line 12
+      And a file link that carries a position after "#" still opens at that position
+
   Rule: The web terminal renders like a native terminal
 
     @desktop
@@ -430,6 +472,22 @@ Feature: Links and rendering inside terminals
       Given a program changed the terminal's red to its own colour
       When the user switches the app to a dark theme
       Then red text keeps the program's colour
+
+    # Upstream #37193: rows already on screen kept the old colours when a program changed the terminal's default ones.
+    @backlog @desktop @priority-low
+    Scenario: A program that changes the terminal's default colours recolours what is already on screen
+      Given the terminal shows several rows of output
+      When a program sets a new default text colour and background
+      Then the rows already shown and the space around them take the new colours
+      And text that a program gave its own background keeps it
+
+    # Upstream #37141: text a program concealed showed again under the block cursor, and its underline stayed visible.
+    @backlog @desktop @priority-low
+    Scenario: Text a program conceals stays hidden under the cursor
+      Given a program printed concealed text, some of it underlined
+      When the block cursor is moved onto that text
+      Then neither the text nor its underline can be seen
+      And the text's background is still drawn
 
     @desktop
     Scenario: Programs that ask for enhanced keyboard reporting receive it
@@ -489,6 +547,20 @@ Feature: Links and rendering inside terminals
         | output                                | file        | line | column |
         | ./main.go:10:5: undefined: x          | ./main.go   | 10   | 5      |
         | /src/main.c:10:5: error: expected ';' | /src/main.c | 10   | 5      |
+
+    # Upstream #37071: a file named without a folder was not a link even with a line and column after it.
+    @backlog @desktop
+    Scenario Outline: A bare file name in compiler output is a link only with a position after it
+      Given the thread works in a folder that holds "main.c", "main.ts" and "README.md"
+      And the shell prints "<output>"
+      When the user Ctrl-clicks the file's name
+      Then <result>
+
+      Examples:
+        | output                   | result                                                |
+        | main.c:1:25: error: x    | "main.c" opens in the editor at line 1, column 25     |
+        | main.ts(42,7): error: x  | "main.ts" opens in the editor at line 42, column 7    |
+        | see README.md            | nothing opens                                         |
 
     # Upstream #20264: terminal links keep Unicode file paths intact.
     @backlog @desktop

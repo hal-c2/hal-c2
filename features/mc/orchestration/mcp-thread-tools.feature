@@ -1,4 +1,15 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39247
+#   https://github.com/pingdotgg/t3code/pull/39221
+#   https://github.com/pingdotgg/t3code/pull/38842
+#   https://github.com/pingdotgg/t3code/pull/39849
+#   https://github.com/pingdotgg/t3code/pull/38459
+#   https://github.com/pingdotgg/t3code/pull/38301
+#   https://github.com/pingdotgg/t3code/pull/38261
+#   https://github.com/pingdotgg/t3code/pull/38831
+#   https://github.com/pingdotgg/t3code/pull/32727
+#   https://github.com/pingdotgg/t3code/pull/37822
+#   https://github.com/pingdotgg/t3code/pull/38058
 #   https://github.com/pingdotgg/t3code/pull/33428
 #   https://github.com/pingdotgg/t3code/pull/27814
 #   https://github.com/pingdotgg/t3code/pull/36610
@@ -362,6 +373,19 @@ Feature: Agents working with threads through MCP tools
       | fails or is stopped       | the error                | 1      |
       | waits for the user's answer | that it needs an answer | 2      |
 
+  # Upstream #39849: showing a thread said that its run failed but not why.
+  @backlog @mc @priority-low
+  Scenario Outline: Showing a thread from the terminal says why its latest run failed
+    Given the latest run of a thread <state>
+    When the user shows the thread from the terminal, as text or as JSON
+    Then the output <error>
+
+    Examples:
+      | state                                     | error                 |
+      | failed with "Usage limit reached"         | gives that error      |
+      | was stopped with an error                 | gives that error      |
+      | completed after an earlier run had failed | names no error        |
+
   # Upstream #22732: a launch onto a base ref that does not exist made a thread in the project folder.
   @mc
   Scenario: A launch onto a base ref that does not exist is refused before anything is made
@@ -420,6 +444,21 @@ Feature: Agents working with threads through MCP tools
     Then the new thread works in the project root with no worktree
     And it does not share the caller's worktree or branch
 
+  # Upstream #38261: a launch from outside the app ignored the default for new threads and worked in the
+  # user's own checkout.
+  @backlog @mc
+  Scenario Outline: A launch from outside HAL-C2 that names no workspace follows the project's default
+    Given new threads of "demo" start in a new worktree, as <source> says
+    When an MCP client outside HAL-C2 launches a thread in "demo" without saying where it works
+    Then <result>
+
+    Examples:
+      | source                                       | result                                                                |
+      | the environment's setting                    | the thread gets a worktree of its own from the checkout's branch      |
+      | the project's setting                        | the thread gets a worktree of its own from the checkout's branch      |
+      | the project's own hal-c2.json                | the thread gets a worktree of its own from the checkout's branch      |
+      | a setting, but the branch cannot be read     | the launch fails and no thread is created                             |
+
   # Upstream #31819: an independent worktree inherited the caller's feature branch, which
   # stacked its pull request on unrelated work.
   @mc
@@ -429,6 +468,21 @@ Feature: Agents working with threads through MCP tools
     When the agent of "caller" launches an independent thread in "demo" in a new worktree without naming a base
     Then the new worktree is based on a freshly fetched "origin/main", not on "feature/x"
     But a launch that names "feature/x" as its base is based on it
+
+  # Upstream #38459: when git could not be read the launch fell back to the shared checkout unasked.
+  @backlog @mc
+  Scenario Outline: A launch that should get its own worktree never falls back to the shared checkout
+    Given project "demo" sets new threads to work in a new worktree
+    And <state>
+    When the agent of "caller" launches a thread in "demo" without saying where it works
+    Then <outcome>
+
+    Examples:
+      | state                                         | outcome                                                                         |
+      | git fails because its config cannot be read   | the launch is refused, saying no thread was created and to retry or name a workspace |
+      | its branch points at a commit that is missing | the launch is refused and no thread is created                                  |
+      | its folder is not a git repository            | the new thread works in the project root                                        |
+      | its repository has no commit yet              | the new thread works in the project root                                        |
 
   # Legacy: apps/server/src/mcp/toolkits/project/tools.ts, attachment/tools.ts (input schemas)
   @mc
@@ -475,6 +529,7 @@ Feature: Agents working with threads through MCP tools
       | the launch starts from origin and "demo" has an origin remote           |
       | "demo" is a repository with no commit yet                               |
 
+  # Upstream #38842: the guide for agents names the launch's request key.
   # Upstream #16654: an agent whose launch reply was lost could only launch again and make a
   # second thread; the launch tool takes a request key, and a retry returns the same thread.
   @mc @priority-high
@@ -499,6 +554,19 @@ Feature: Agents working with threads through MCP tools
       | "demo" no longer has a default model             |
       | the base branch of the launch's worktree is gone |
 
+  # Upstream #37822: a repeated launch skipped the checks on the project and the worktree it named.
+  @mc @backlog @priority-high
+  Scenario Outline: A repeated launch that asks for somewhere else is refused
+    Given the agent of "caller" launched a thread in "demo" with request key "k1" into a worktree of "demo"
+    When it repeats the launch with request key "k1" <asking>
+    Then it fails with code "invalid_request"
+    And nothing is started in the thread the first launch created
+
+    Examples:
+      | asking                                        |
+      | in another project                            |
+      | in a folder that is no checkout of "demo"     |
+
   @mc
   Scenario: Creating threads in a batch puts them beside the caller
     When the agent of "caller" creates 3 threads with prompts
@@ -516,6 +584,15 @@ Feature: Agents working with threads through MCP tools
     Then it is answered with the threads the first request created
     And no extra threads are created
     But a new batch on "codex-work" is refused because the provider is off for the project
+
+  # Upstream #37822: a repeated request could start work in a thread the user had since given more access than the caller has.
+  @mc @backlog @priority-high
+  Scenario: A repeated request starts nothing in a thread that now has more access than the caller
+    Given the agent of "caller", whose thread asks for approvals, created an empty thread with request key "k1"
+    And the user then gave that thread full access
+    When the agent repeats the request with request key "k1" and a prompt
+    Then it fails with code "runtime_mode_escalation_denied"
+    And no run starts in that thread
 
   @mc
   Scenario Outline: Batch-created thread titles
@@ -736,6 +813,18 @@ Feature: Agents working with threads through MCP tools
       | unarchive   | unarchived    |
       | mark_unread | marked unread |
 
+  # Upstream #32727: agents could pin and unpin a thread but not see whether it was pinned.
+  @mc @backlog
+  Scenario Outline: An agent sees whether a thread is pinned
+    Given the agent of "caller" has organized "t2" with action "<action>"
+    When it lists threads and reads "t2"
+    Then both answers say "t2" is <state>
+
+    Examples:
+      | action | state      |
+      | pin    | pinned     |
+      | unpin  | not pinned |
+
   @mc
   Scenario: Snoozing needs a time
     When the agent of "caller" snoozes "t2" without a time
@@ -771,6 +860,20 @@ Feature: Agents working with threads through MCP tools
       | situation                                   | message                                                                 |
       | "t2" is archived                            | Unarchive the target thread before sending attachments.                 |
       | the attachment belongs to a different thread | Attachments must be pending uploads or already belong to the target thread. |
+
+  # Upstream #38058: every refusal of a send with files read "The operation could not be completed.",
+  # while the same send without files said why.
+  @backlog @mc
+  Scenario Outline: Sending files to a thread is refused for the same reason as sending words
+    Given <situation>
+    When the agent of "caller" sends "t2" a message, once with an attachment and once without
+    Then both sends fail with the same code and both say "<reason>"
+
+    Examples:
+      | situation                                                  | reason                       |
+      | the provider of "t2" is turned off for its project         | is disabled for project      |
+      | the missing worktree of "t2" cannot be made again          | the message was not sent     |
+      | "t2" is deleted while the message is on its way            | is no longer available       |
 
   @mc
   Scenario: Preparing and discarding an upload
@@ -828,6 +931,19 @@ Feature: Agents working with threads through MCP tools
       | thread "mcp:4f1c" was deleted              | with its usual message                             |
       | no thread "mcp:4f1c" exists                | with its usual message                             |
 
+  # Upstream #38301: an agent that pasted a thread's link was told the thread was gone.
+  @backlog @mc @priority-low
+  Scenario Outline: Reading a thread by its link says which id to use
+    Given thread "t2" exists
+    When the agent of "caller" reads "t2" by <link>
+    Then the tool fails with code "thread_not_found", saying that is a link and to pass "t2" instead
+    And it does not say "t2" is no longer available
+
+    Examples:
+      | link                                |
+      | its thread link                     |
+      | a Markdown link that holds it       |
+
   @mc
   Scenario Outline: Interrupting a thread says what happened
     Given <situation>
@@ -845,6 +961,15 @@ Feature: Agents working with threads through MCP tools
     Given the agent of "caller" sent "run the tests" to "t2" with request key "k1"
     When it repeats the send with request key "k1"
     Then "t2" received the message once
+
+  # Upstream #38831: a steer that was delivered failed when it was repeated after the turn ended.
+  @mc @backlog
+  Scenario: Repeating a steer after its turn ended answers as the first time
+    Given the agent of "caller" steered the running turn of "t2" with request key "k1"
+    And that turn of "t2" has since finished
+    When it repeats the steer with request key "k1"
+    Then it is given the same message and run as before, and "t2" starts no work
+    But a steer with a new request key is refused while "t2" is idle
 
   @mc
   Scenario: Two callers may use the same request key without losing a message
@@ -911,6 +1036,15 @@ Feature: Agents working with threads through MCP tools
       | a background command notification | the user sends a message                       | active  |
       | a background command notification | the user steers the follow-up turn             | active  |
 
+  # Upstream #39221: a wake the turn no longer needed, cancelled before it started, kept the thread open.
+  @backlog @mc
+  Scenario: A settle the agent asked for goes through when a task's wake was cancelled unstarted
+    Given the agent in "Ship checkout" delegated a task whose result waits to wake it
+    And the agent read the task's result itself, so the wake was cancelled before it started
+    And the agent asked to settle "Ship checkout" during the same turn
+    When the turn completes
+    Then "Ship checkout" is settled
+
   # Upstream #31815: the settle request is kept in the run's saved events and retried from them,
   # so it is no longer lost with the MC's memory.
   @mc
@@ -952,6 +1086,13 @@ Feature: Agents working with threads through MCP tools
     When the agent of "caller" launches a thread in "demo" on a model its provider does not offer
     Then it fails with code "model_unavailable"
     And no thread is created
+
+  # Upstream #39247: a launch is checked against the folder its thread will work in.
+  @backlog @mc
+  Scenario: A launched thread may use a model only its own project defines
+    Given the project "demo" defines the OpenCode model "uni/medium-local" in its own configuration
+    When the agent of "caller" launches a thread in "demo" on "uni/medium-local"
+    Then the thread starts on that model
 
   # Upstream #26721: tools dropped arguments they do not take, so a launch lost its prompt and a
   # thread list its filter, and both said they succeeded.

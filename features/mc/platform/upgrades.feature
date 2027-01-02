@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38038
+#   https://github.com/pingdotgg/t3code/pull/38235
 #   https://github.com/pingdotgg/t3code/pull/19449
 #   https://github.com/pingdotgg/t3code/pull/34603
 #   https://github.com/pingdotgg/t3code/pull/19649
@@ -291,6 +293,15 @@ Feature: MC self-update and release upgrades
     Then it carries on until it finishes
     But a download that receives nothing for a minute fails and leaves nothing half-installed
 
+  # Upstream #38038: every stall failed the update and the next attempt began at the first byte.
+  @backlog @mc
+  Scenario: A stalled download goes on from where it stopped
+    Given the MC is downloading a version to install and has received half of it
+    When the download stalls and the MC tries again
+    Then only the missing half is asked for
+    And the whole file is checked before it is installed
+    But a server that cannot send part of a file is asked for all of it
+
   @mc
   Scenario: A version that is only partly installed is installed again
     Given an earlier install of a version stopped before it finished
@@ -303,6 +314,7 @@ Feature: MC self-update and release upgrades
     When another install of the same version fails its checks
     Then the installed version is left in place
 
+  # Upstream #38235: two installs at once nested a second copy of the runtime in the first.
   # The MC runs one update at a time and refuses a second rather than queueing it ("Only one
   # update runs at a time"), so two installs never take turns; proposed for @dropped.
   @backlog @mc

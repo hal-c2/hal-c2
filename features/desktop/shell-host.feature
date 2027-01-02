@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/26612
+#   https://github.com/pingdotgg/t3code/pull/34918
+#   https://github.com/pingdotgg/t3code/pull/30824
 #   https://github.com/pingdotgg/t3code/pull/35806
 #   https://github.com/pingdotgg/t3code/pull/35056
 #   https://github.com/pingdotgg/t3code/pull/35245
@@ -238,6 +241,15 @@ Feature: The desktop app runs its own MC
       Then it inherits the login shell's Android SDK variable
       But if ANDROID_HOME or ANDROID_SDK_ROOT was already set in the launch environment it is left unchanged
 
+    # Upstream #30824: folders of AppImages started earlier, long unmounted, stayed on the search path.
+    @backlog @desktop @priority-low
+    Scenario: An AppImage start leaves AppImage mounts off the search path
+      Given the desktop app runs from an AppImage
+      And the search path it remembered or was given holds folders of its own and earlier AppImage mounts
+      When the desktop app starts its local environment
+      Then the MC's search path holds none of those folders
+      And every other folder keeps its place on it
+
   Rule: Starting again reuses the environment
 
     # The address was the served web app's, whose saved state lived per origin.
@@ -395,6 +407,21 @@ Feature: The desktop app runs its own MC
       Then a window says HAL-C2 could not start, with the reason and the end of the MC's output
       And it offers the newer build when one is available, else the last build that started on this machine
       And it offers to copy the details and to quit
+
+    # Upstream #34918: an MC that stalled for more than 15 seconds just after it said it was ready
+    # left the window on a fatal error for good.
+    # Upstream #26612: a window that came back while its MC was restarting stopped on the same error.
+    @backlog @desktop
+    Scenario Outline: A window whose MC is <state> waits for it instead of failing
+      Given the desktop app is open and its own MC is <state>
+      When the window connects to it
+      Then the window says it is still connecting, with no fatal error
+      And the app's page shows by itself once the MC answers
+
+      Examples:
+        | state                                          |
+        | busy for 30 seconds right after it started     |
+        | starting again after it was killed             |
 
     # Legacy: apps/desktop/src/app/DesktopApp.ts (handleFatalStartupError)
     @backlog @desktop

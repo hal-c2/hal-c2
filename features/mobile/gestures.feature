@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37554
+#   https://github.com/pingdotgg/t3code/pull/38663
 #   https://github.com/pingdotgg/t3code/pull/33852
 #   https://github.com/pingdotgg/t3code/pull/37011
 #   https://github.com/pingdotgg/t3code/pull/23205
@@ -102,6 +104,19 @@ Feature: Touch gestures on a phone
     When the user switches to a duration
     Then the duration starts at 2 hours
 
+  # Upstream #38663: with the app in French on an English phone, the chosen day read "May 5".
+  @backlog @mobile @priority-low
+  Scenario Outline: The custom snooze choice writes its date in the app's language
+    Given the phone is in <phone> and the app's language is <app>
+    When the user picks the 5th of May in the custom snooze choice
+    Then the chosen date reads "<date>"
+    And its time follows the phone's 12 or 24-hour clock
+
+    Examples:
+      | phone           | app            | date  |
+      | US English      | Français       | 5 mai |
+      | British English | System default | 5 May |
+
   @backlog @mobile @priority-low
   Scenario Outline: A custom snooze duration is read the way the user types it
     Given a thread is active
@@ -134,6 +149,14 @@ Feature: Touch gestures on a phone
     When the user swipes the thread all the way across
     Then the thread returns to its place in the list
     And the user is told the action failed
+
+  # Upstream #37554: the gap of a settled row stayed open until the environment had confirmed it.
+  @backlog @mobile @priority-low
+  Scenario: The list closes up behind a settled thread without waiting for the environment
+    Given the environment is slow to confirm
+    When the user swipes a thread all the way across to settle it
+    Then the threads below move up as soon as the row has slid away
+    And if settling fails the row opens again where it was
 
   @mobile @priority-high
   Scenario: Archiving is refused while the agent is working

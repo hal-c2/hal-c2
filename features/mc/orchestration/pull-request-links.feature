@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38856
+#   https://github.com/pingdotgg/t3code/pull/31969
 #   https://github.com/pingdotgg/t3code/pull/35709
 #   https://github.com/pingdotgg/t3code/pull/36309
 #   https://github.com/pingdotgg/t3code/pull/32042
@@ -699,6 +701,15 @@ Feature: Pull requests linked to a thread
     When another routine sync runs within 15 minutes
     Then the MC skips that pull request
 
+  # Upstream #31969: a link whose host read kept failing for any reason was read every minute for good.
+  @mc @backlog
+  Scenario: A linked pull request whose reads keep failing is read less and less often
+    Given "t1" links a pull request in a project that does not exist on its host
+    When every read of it fails
+    Then it is read again after 1, 2, 4 and 8 minutes and then every 15 minutes
+    And a read a client asks for reaches the host at once without restarting the waits
+    And the first read that succeeds puts it back on the usual schedule
+
   # Upstream #24099: warm periodic PR sync re-read git state every minute for threads whose linked PR was already merged or closed with automatic settlement off.
   @mc
   Scenario: Periodic PR sync does not re-read git state for already merged or closed pull requests
@@ -706,3 +717,11 @@ Feature: Pull requests linked to a thread
     And automatic merge settlement is disabled
     When periodic background pull request sync runs
     Then the MC reuses the cached terminal pull request state without repeatedly inspecting git state
+
+  # Upstream #38856: the minute's sweep took every slot of the host's command-line tool, and a pull
+  # request the user opened waited behind all of it.
+  @mc @backlog
+  Scenario: The background refresh of pull requests does not hold up one the user opens
+    Given 25 linked GitLab merge requests are due for a refresh and glab answers each after a second
+    When the refresh is under way and the user opens a merge request
+    Then that merge request is read before the rest of the refresh

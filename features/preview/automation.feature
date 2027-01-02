@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39269
+#   https://github.com/pingdotgg/t3code/pull/38066
 #   https://github.com/pingdotgg/t3code/pull/26127
 #   https://github.com/pingdotgg/t3code/pull/32854
 #   https://github.com/pingdotgg/t3code/pull/25862
@@ -286,6 +288,14 @@ Feature: Agents drive the preview browser
     Scenario: Agents see the applied desktop viewport
       When the agent resizes a desktop browser tab
       Then the resize result and subsequent status both give the size the page actually received
+
+    # Upstream #39269: a hidden tab kept its old size until something took a picture of it.
+    @backlog @desktop
+    Scenario: Resizing a browser tab that is not on screen takes effect at once
+      Given an agent's browser tab on the desktop is hidden and 1280 by 800 pixels
+      When the agent resizes it to the iPhone 12 Pro preset
+      Then the page itself measures 390 by 844 before any snapshot is taken
+      And the resize answers with that size
 
     # Upstream #25862: bound stalled screenshot captures.
     # Likely already implemented: the desktop gives a capture three one-second tries, then fails
@@ -1141,13 +1151,14 @@ Feature: Agents drive the preview browser
       Then the open fails naming "http://localhost:6381" and the browser's error
       And the tab's status names "http://localhost:6381", not the browser's error page
 
+    # Upstream #38066: on a busy machine the view took over a second to attach, so the open waits up to three.
     # Upstream #26055: an open that asked to show the tab answered before the user's view attached,
     # so the agent told the user the browser was hidden.
     @backlog @desktop
     Scenario: An open that shows the tab reports it as visible
       Given the user has the thread open
       When an agent opens a preview and asks for it to be shown
-      Then the open waits up to a second for the user's view of the tab
+      Then the open waits up to three seconds for the user's view of the tab
       And it reports the tab as visible
 
     # Upstream #32846: a wait whose checks stopped answering ran past its timeout, and the tab's

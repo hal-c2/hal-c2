@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38163
+#   https://github.com/pingdotgg/t3code/pull/36616
+#   https://github.com/pingdotgg/t3code/pull/37811
+#   https://github.com/pingdotgg/t3code/pull/37797
 #   https://github.com/pingdotgg/t3code/pull/36379
 #   https://github.com/pingdotgg/t3code/pull/31738
 #   https://github.com/pingdotgg/t3code/pull/34452
@@ -249,11 +253,22 @@ Feature: Preparing a new thread's worktree
     Then the setup is cancelled
     And the first message of "Cart totals" is sent again to work in the project folder itself
 
+  # Upstream #37811: the setup's own header above the working line is gone on the phone too.
+  # Upstream #37797: the running setup rides on the turn's own working line, so there is one working line and not two.
   @backlog @mobile
   Scenario: A setup script that keeps running after the agent started is still reachable
     Given the agent of "Cart totals" started while the setup script is still running
     Then the conversation says how long the agent has been working
     And the user can open the setup progress by naming the script that is still running
+
+  # Upstream #37811: after the hand-off a failed setup script is one line under the message that started the thread.
+  @mobile @desktop @backlog @priority-low
+  Scenario: A setup script that fails while the agent works is one line under the first message
+    Given the agent of "Cart totals" started while the setup script is still running
+    When the setup script fails after 16 seconds
+    Then the conversation says "Worktree ready, setup script failed" and that it took 16 seconds, under the first message
+    And opening that line shows the setup details
+    And the agent's turn is not stopped
 
   @backlog @mobile @priority-low
   Scenario: The setup details show the last lines of the setup script's output
@@ -286,6 +301,20 @@ Feature: Preparing a new thread's worktree
       | ends         |
       | is cancelled |
       | fails        |
+
+  # Upstream #36616: Resume queue and Send now let a held follow-up run in the project's checkout.
+  @mc @shared @backlog @priority-high
+  Scenario Outline: <Releasing> after a failed worktree setup does not run the follow-up in the project's checkout
+    Given a follow-up is held because its thread's worktree setup failed before the worktree existed
+    When the user <releases> it
+    Then the follow-up stays held
+    And the user is told to retry the setup or choose where the thread works
+    And once the setup succeeds or the user has chosen, the follow-up can run there
+
+    Examples:
+      | Releasing          | releases                    |
+      | Resuming the queue | resumes the queue that holds |
+      | Sending now        | sends now                   |
 
   @mc
   Scenario: Retrying a setup that never made the worktree lets its follow-up go on
@@ -347,3 +376,12 @@ Feature: Preparing a new thread's worktree
     When the user sends a turn in that thread
     Then the MC recreates the missing worktree checkout before running the turn
     And archiving a thread whose path is a non-git leftover folder does not delete that folder
+
+  # Upstream #38163: Windows would not delete the emptied folder while a terminal or the agent was in it,
+  # so every message to the thread failed.
+  @mc @backlog
+  Scenario: A worktree is made again on Windows while its folder is in use
+    Given a worktree thread's folder on Windows holds only "node_modules" and a terminal is open in it
+    When the user sends a turn in that thread
+    Then the worktree is checked out again in that same folder and the turn runs
+    And a folder that holds files of the user's own is still left alone

@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38380
+#   https://github.com/pingdotgg/t3code/pull/37825
+#   https://github.com/pingdotgg/t3code/pull/39426
+#   https://github.com/pingdotgg/t3code/pull/39399
+#   https://github.com/pingdotgg/t3code/pull/35546
+#   https://github.com/pingdotgg/t3code/pull/27334
 #   https://github.com/pingdotgg/t3code/pull/30884
 #   https://github.com/pingdotgg/t3code/pull/26944
 #   https://github.com/pingdotgg/t3code/pull/31946
@@ -201,6 +207,15 @@ Feature: Linking an MC to environments outside its cluster
     When a client of the MC asks for the shell
     Then its link to "beast" lists orchestration:read as its only scope
 
+  # Upstream #37825: a pairing code made for a peer link could be spent for something else or for more access.
+  # Dropped with linked environments above: MCs join only by clustering, so no pairing code is made for a link.
+  @dropped @mc
+  Scenario: A pairing code made for a link pairs only that link with the access it was made for
+    Given a pairing code was made so "beast" could be linked with read access
+    When the code is used to pair a device, or to link with more than read access
+    Then it is refused
+    And a code the user made by hand still links an older environment
+
   @dropped @mc
   Scenario: A client needs the same scope for a linked environment as for its own MC
     Given the MC is linked to "beast"
@@ -258,6 +273,16 @@ Feature: Linking an MC to environments outside its cluster
     When "beast" revokes every paired client
     Then the MC lists "beast" as a linked environment whose access is refused
     And a client of the MC calling "beast" is told to pair it again
+
+  # Upstream #39399: a link renews its 30 days whenever it is used.
+  # Dropped: HAL-C2 has no linked environments; MCs connect only by clustering, where a member does
+  # not expire.
+  @dropped @mc
+  Scenario: A link stays valid for 30 days after it was last used
+    Given the MC was linked to "beast" 29 days ago
+    When the MC calls "beast" through the link
+    Then the link is valid for another 30 days on both machines
+    But a link nobody used for 30 days has to be paired again
 
   @dropped @mc
   Scenario: Pairing a refused link again brings it back online
@@ -390,6 +415,7 @@ Feature: Linking an MC to environments outside its cluster
     Then the task runs in "beast"'s copy of the project
     And the agent is woken by its result as for a local task
 
+  # Upstream #38380: settling a thread ends its waiting link card, as archiving did; dropped with links.
   # Upstream #17129: the agent set up a link itself, asking with a card for the machine and access.
   # Upstream #28491: a link card nobody answered stops marking the thread as waiting for input once
   # the user writes in it again; dropped with links, as machines in the cluster need none.
@@ -519,6 +545,23 @@ Feature: Linking an MC to environments outside its cluster
     Then the call fails promptly once the handshake deadline expires instead of hanging for minutes
     And the peer's reachability status reflects the failure
 
+  # Upstream #27334: work asked for above a linked environment's access was refused in words that
+  # blamed the parent thread's mode.
+  # Dropped with linked environments above: a cluster has no access level per machine to go over.
+  @dropped @mc
+  Scenario: Work above a linked environment's access is refused naming the link
+    Given the MC is linked to "beast" with auto-accept-edits access
+    When an agent starts a task on "beast" in full access
+    Then the task is refused before anything is sent, naming "beast" and the access it was linked with
+
+  # Upstream #35546: every call to a linked environment waited out a first address that was silent.
+  # Dropped with linked environments above: cluster members hold one connection to each other.
+  @dropped @mc
+  Scenario: A call to a linked environment uses the first address that answers
+    Given the MC is linked to "beast" by two addresses and the first is silent
+    When an agent calls a tool on "beast"
+    Then the call goes to the address that answers without waiting out the first
+
   # Upstream #28907: Linked environments refreshed when opened so links made via CLI or another
   # device appeared without reloading. Dropped because HAL-C2 has no linked environments; MCs
   # connect only by clustering.
@@ -527,3 +570,13 @@ Feature: Linking an MC to environments outside its cluster
     Given another client or CLI created a peer link to a second environment
     When the user opens Linked environments in Settings
     Then the newly linked environment appears without reloading
+
+  # Upstream #39426: link every machine the app knows, or a file of pairing codes, in one step.
+  # Dropped: HAL-C2 has no linked environments; a machine joins the cluster once and reaches every
+  # member.
+  @dropped @mc @shared
+  Scenario: The user links several environments at once
+    Given the app is paired with "nucbox", "mbp" and "macmini"
+    When the user links "nucbox" to the other two in one step
+    Then the result is shown for each machine
+    And trying again links only the machines that failed

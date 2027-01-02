@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39702
+#   https://github.com/pingdotgg/t3code/pull/31874
+#   https://github.com/pingdotgg/t3code/pull/38862
+#   https://github.com/pingdotgg/t3code/pull/29196
+#   https://github.com/pingdotgg/t3code/pull/37482
 #   https://github.com/pingdotgg/t3code/pull/23671
 #   https://github.com/pingdotgg/t3code/pull/36687
 #   https://github.com/pingdotgg/t3code/pull/23715
@@ -160,6 +165,14 @@ Feature: Checkpoints, diffs and rewinding
       | skip-worktree    |
       | assume-unchanged |
 
+  # Upstream #37482: 2 GB of untracked files that had not changed added seconds to every turn.
+  @backlog @mc
+  Scenario: Untracked files that have not changed are not read again for the next checkpoint
+    Given the worktree of "t1" holds 2,000 untracked files of 1 MB and a run of "t1" has been checkpointed
+    When another run of "t1" completes after changing only "a.txt"
+    Then the untracked files are in the checkpoint without having been read again
+    But an untracked file changed since, or one whose Git filter changed, is read again
+
   # Upstream #13538: checkpoint capture and restore failed past Windows' 260-character path limit;
   # they now turn on git's long paths for themselves.
   @mc @priority-low
@@ -188,6 +201,14 @@ Feature: Checkpoints, diffs and rewinding
       | situation                                                                    |
       | more than 64 untracked folders that need checking for their own repositories |
       | untracked folders that take longer than 5 seconds to check                   |
+
+  # Upstream #38862: one file the server could not read left every turn without a checkpoint.
+  @mc @backlog @priority-high
+  Scenario: A workspace with files the MC cannot read is still checkpointed
+    Given the worktree of "t1" has a changed "locked.txt" and a new "secret.txt" that the MC may not read
+    When a run of "t1" completes
+    Then the run's checkpoint is ready with the turn's other changes
+    And it holds "locked.txt" as last committed and leaves out "secret.txt"
 
   # Legacy: apps/server/src/vcs/GitVcsDriver.ts (legacyCheckpointRef, deleteCheckpointRefs)
   # Likely already implemented: apps/server-ex/lib/hal_c2/checkpoint.ex
@@ -319,6 +340,16 @@ Feature: Checkpoints, diffs and rewinding
     When a client asks for the diff of turn 2 of "t1"
     Then the patch shows only what run 3 changed
     And the failed run keeps what it wrote in a checkpoint of its own
+
+  # Upstream #39702: git before 2.36, such as Ubuntu 22.04's, refused the option used to read what a
+  # commit changed.
+  @backlog @mc
+  Scenario: A turn that commits is checkpointed with its own files on an older git
+    Given the MC's machine has git 2.34
+    When a run of "t1" merges an older commit from upstream and commits "new.ts"
+    Then the run's checkpoint is captured without an error
+    And it lists "new.ts" and not the files the merge brought in cleanly
+    But a file whose merge conflict the run resolved is listed
 
   # Upstream #18395: the 10 MB diff cap counts every batch of a turn together
   @mc
@@ -539,6 +570,27 @@ Feature: Checkpoints, diffs and rewinding
       | an archived thread "t2" also points at the worktree of "t1"            |
       | thread "t2" points at the worktree of "t1" through a symbolic link     |
       | thread "t2" ran turns in the worktree of "t1" before moving elsewhere  |
+
+  # Upstream #31874: a thread whose subagents had finished could no longer restore its own files.
+  @backlog @mc @shared
+  Scenario: Restoring files is allowed once the thread's own subagents have finished
+    Given "t1" delegated work to subagents in its worktree and all of it has finished
+    When the user rewinds "t1" to run 1 restoring files
+    Then the worktree of "t1" holds its files as of run 1
+
+  # Upstream #31874: a finished subagent can still have work left in the worktree.
+  @backlog @mc
+  Scenario Outline: Restoring files is refused while a subagent may still write to the worktree
+    Given a subagent of "t1" in the worktree of "t1" <state>
+    When the user rewinds "t1" to run 1 restoring files
+    Then the rewind is refused and no file in the worktree of "t1" is changed
+
+    Examples:
+      | state                                             |
+      | is still running                                  |
+      | has a queued follow-up                            |
+      | finished and left a background command running    |
+      | finished and was forked into a thread beside it    |
 
   # hal-c2#3168: only another thread at exactly the same folder was looked for, so a restore
   # wrote over the files a running turn was working on.
@@ -775,6 +827,16 @@ Feature: Checkpoints, diffs and rewinding
     Given capturing the baseline git checkpoint takes longer than 5 seconds
     When the user sends a message
     Then baseline checkpoint capture gives up after 5 seconds and the turn proceeds
+
+  # Upstream #29196: in a repository too slow to capture, every turn waited the full five seconds.
+  @backlog @mc
+  Scenario: After two captures in a row time out, turns stop waiting for a baseline checkpoint
+    Given the last two checkpoint captures in the worktree of "t1" timed out
+    When the user starts the next turn of "t1"
+    Then the turn starts without waiting for a baseline checkpoint
+    And the MC still tries to capture a checkpoint when that turn ends
+    And once a capture after a turn succeeds, later turns get a baseline checkpoint again
+    And threads in other workspaces keep their baseline checkpoints
   # Upstream #35194: rewinding with file restore failed when a managed worktree folder still
   # existed without its ".git" checkout, and had to verify isolation before removing leftover
   # files so a shared workspace is never wiped.

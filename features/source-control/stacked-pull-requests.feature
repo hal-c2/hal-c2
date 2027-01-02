@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32911
 #   https://github.com/pingdotgg/t3code/pull/24118
 #   https://github.com/pingdotgg/t3code/pull/24730
 #   https://github.com/pingdotgg/t3code/pull/20415
@@ -176,6 +177,14 @@ Feature: Stacked pull requests
     Given a thread of the user is linked to pull request 42 with a saved stack
     When the user opens the stack while it is being read again
     Then the saved layers are shown, marked "Refreshing…"
+
+  # Upstream #32911: the stack is saved on the device and shown at once; merging still waits for the host's answer in this session.
+  @desktop @mobile @backlog
+  Scenario: A saved stack shows at once but merging waits for the host
+    Given the client saved the stack of pull request 42 in an earlier session
+    When the user opens pull request 42
+    Then its stack is shown at once, with no message that membership is being checked
+    But neither the stack nor the pull request can be merged until the host has answered in this session
 
   @backlog @desktop
   Scenario: A stack that failed to refresh keeps the saved layers

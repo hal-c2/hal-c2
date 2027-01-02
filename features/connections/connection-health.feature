@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39431
+#   https://github.com/pingdotgg/t3code/pull/39420
+#   https://github.com/pingdotgg/t3code/pull/38980
+#   https://github.com/pingdotgg/t3code/pull/37990
+#   https://github.com/pingdotgg/t3code/pull/38041
 #   https://github.com/pingdotgg/t3code/pull/28628
 #   https://github.com/pingdotgg/t3code/pull/24309
 #   https://github.com/pingdotgg/t3code/pull/24761
@@ -145,6 +150,15 @@ Feature: Connection health
     When the client connects
     Then the client stops retrying
     And asks the user to pair again
+
+  # Upstream #38041: an expired session's error told the user to check that the app was running there.
+  @backlog @desktop @mobile
+  Scenario: An environment whose session expired says so and how to pair again
+    Given the client's session with "studio" expired or was revoked
+    When the client connects to "studio"
+    Then the user is told the sign-in to "studio" expired or was revoked and to pair with it again
+    And is not told to check whether HAL-C2 is running there
+    And the trace id shown is the refused request's own
 
   @desktop @mobile
   Scenario: Only the environment with the bad credential stops
@@ -636,6 +650,27 @@ Feature: Connection health
     When the client renews it for an HTTP request
     Then the connection stays open
 
+  # Upstream #37990: devices paired over the local network or Tailscale stopped working after 30 days.
+  @backlog @desktop @mobile @priority-high
+  Scenario: A paired device in regular use never has to pair again
+    Given a device was paired with "studio" 40 days ago over the local network
+    And it has connected to "studio" at least once a week since
+    When the user opens the app
+    Then it connects to "studio" without asking for a new pairing link
+    And "studio" lists the device once
+
+  # Upstream #37990: a device pairs with its own key only where that works.
+  @backlog @desktop @mobile
+  Scenario Outline: A device still pairs when it cannot use a key of its own
+    Given <reason>
+    When the user pairs the device with a pairing link
+    Then the device is paired and connects with an ordinary session
+
+    Examples:
+      | reason                                             |
+      | the MC is too old to renew key-bound sessions      |
+      | the device cannot keep a key of its own            |
+
   @desktop @mobile
   Scenario: A failed renewal affects only its request
     Given a connected client
@@ -648,6 +683,14 @@ Feature: Connection health
     Given a saved environment with cached threads and drafts
     When the user removes it
     Then its credential, cached data and drafts are cleared
+
+  # Upstream #38980: the notice kept asking to pair again with a connection the user no longer had.
+  @backlog @desktop @priority-low
+  Scenario: Removing an environment withdraws its notice to pair again
+    Given the user is told to pair "Build box" again because its permissions changed
+    When the user removes "Build box" from this device
+    Then the notice is gone
+    And it can show again if "Build box" is paired later with the old permissions
 
   # Legacy: apps/web/src/connection/storage.ts (corrupt catalog quarantined, empty catalog written back)
   @desktop
@@ -965,6 +1008,28 @@ Feature: Connection health
     Given a client is subscribed to an environment's thread-list stream
     When the stream suffers an unexpected defect and terminates
     Then the client recovers by resubscribing from its last saved cursor and resumes live thread updates
+
+  # Upstream #39420: an unexpected failure ended the client's retrying for good, and Retry did nothing.
+  @backlog @desktop @mobile @priority-high
+  Scenario: An unexpected failure while connecting does not end the retries
+    Given the client is trying to reach "studio" and the attempt fails in a way the client did not expect
+    Then the connection to "studio" shows as retrying and not as connected
+    And the client tries again after the usual growing delay
+    When the user retries before that
+    Then the client tries "studio" at once
+
+  # Upstream #39431: what watches the network or the app's return could stop unseen.
+  @backlog @desktop @mobile
+  Scenario Outline: A client that stopped hearing of a change recovers by itself
+    Given what tells the client about <change> failed unexpectedly a moment ago
+    When <happens>
+    Then <outcome>
+
+    Examples:
+      | change                      | happens                                            | outcome                                              |
+      | the network                 | the device is back on a network                    | "studio" connects and no longer reads as offline     |
+      | the app's return            | the user returns to the app and "studio" is silent | the connection to "studio" is replaced               |
+      | better routes to "studio"   | the local network reaches "studio" again           | the client moves to the local network's route         |
 
   # Upstream #24932: clicking Reconnect did nothing when the platform falsely reported the device
   # as offline (for example on loopback or VPN interfaces).

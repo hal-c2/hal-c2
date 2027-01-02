@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39128
+#   https://github.com/pingdotgg/t3code/pull/32196
+#   https://github.com/pingdotgg/t3code/pull/37186
+#   https://github.com/pingdotgg/t3code/pull/37100
+#   https://github.com/pingdotgg/t3code/pull/37117
 #   https://github.com/pingdotgg/t3code/pull/35902
 #   https://github.com/pingdotgg/t3code/pull/32343
 #   https://github.com/pingdotgg/t3code/pull/36862
@@ -543,6 +548,13 @@ Feature: Browsing a thread's files on a phone
     When the time-limited link the video was loaded from expires
     Then the video keeps playing
 
+  # Upstream #37186: a portrait video in a pull request was sometimes shown zoomed in and cropped.
+  @backlog @mobile @priority-low
+  Scenario: A portrait video in a pull request shows its whole frame before it plays
+    Given the description of pull request 42 has a portrait video
+    When the user opens pull request 42 on the phone, and again after going back
+    Then each time the video's still picture is shown whole, not cropped to fill its space
+
   # Upstream #21894: a portrait video was boxed into a wide frame in the file preview.
   @backlog @mobile @priority-low
   Scenario: A video preview takes the video's own shape
@@ -626,6 +638,16 @@ Feature: Browsing a thread's files on a phone
     Given a message carries the video "demo.mp4"
     Then the message shows a still of the video's first frame with a play mark and the name "demo.mp4"
     And the video has not started loading
+
+  # Upstream #32196: a link renewed while a video's still was being made started it over, and a
+  # still asked for too early on an iPhone came back black.
+  @backlog @mobile @priority-low
+  Scenario: A video's still appears although its link is renewed meanwhile
+    Given a pull request's description holds three attached videos
+    And their links are renewed every second
+    When the user opens it on the phone
+    Then each video shows a still of its first frame, none of them black
+    And a video whose still cannot be made within 15 seconds does not hold up the next one
 
   @backlog @mobile @priority-low
   Scenario: Video stills are made one at a time and kept for the next look
@@ -793,6 +815,27 @@ Feature: Browsing a thread's files on a phone
     When the user swipes the picture away
     Then the full-screen picture closes
 
+  # Upstream #37100: on iOS a picture opened only after the whole file had downloaded.
+  @backlog @mobile
+  Scenario: A tapped picture opens at once with what the conversation already shows
+    Given a reply shows a small version of "wide.png" and the original is slow to download
+    When the user taps the picture
+    Then it opens full screen at once from the small version
+    And it sharpens when the original has arrived
+    And saving and sharing are offered only once the original is there
+
+  # Upstream #37100: on iOS a short drag left a wide picture off centre instead of closing it or letting it go back.
+  @backlog @mobile @priority-low
+  Scenario: Dragging a full-screen picture down closes it or lets it go back
+    Given the user is looking at a wide picture full screen, not zoomed in
+    When the user drags it down a little and lets go
+    Then the picture is back in the centre
+    When the user drags it far down and lets go
+    Then it closes into its place in the conversation
+    And while a picture is zoomed in the same drag moves the picture instead
+
+  # Upstream #39128: on Android a missing picture kept the whole gallery from opening.
+  # Upstream #37100: on iOS a page that fails shows a message with Try Again and the other pages keep working.
   # Upstream #29044: on iOS a tapped image of a pull request waited for every other image of
   # the gallery to download, with nothing to show or close meanwhile.
   @backlog @mobile
@@ -802,6 +845,13 @@ Feature: Browsing a thread's files on a phone
     Then that picture opens full screen at once
     And a picture still loading shows a loading page that can be closed
     And a picture that failed to load shows its error on its own page, leaving the others viewable
+
+  # Upstream #37117: a picture on consecutive lines of a reply opened alone, with no way to the others.
+  @backlog @mobile
+  Scenario: Pictures on consecutive lines of a reply open as one gallery
+    Given a reply lists three pictures on lines with no blank line between them
+    When the user taps the second picture
+    Then it opens full screen and a swipe shows the first or the third
 
   # Upstream #15047: on Android swipe-to-close took the pinch, so pinch wins there and the
   # picture closes with its close button or Back.

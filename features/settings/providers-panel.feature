@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39331
 #   https://github.com/pingdotgg/t3code/pull/35612
 #   https://github.com/pingdotgg/t3code/pull/36906
 #   https://github.com/pingdotgg/t3code/pull/35176
@@ -558,6 +559,19 @@ Feature: Providers settings panel
       Given the agent has a native session with no title and the id "s-42"
       When the user deletes that session
       Then the user is asked to confirm permanently deleting "s-42"
+
+    # Upstream #39331: a list asked for before the deletion put the deleted session back.
+    @backlog @desktop
+    Scenario Outline: A deleted native session does not come back with an answer already on its way
+      Given the user <asked> and the agent has not answered yet
+      When the user deletes the native session "Fix login"
+      Then "Fix login" leaves the list at once
+      And it stays off the list when the answer arrives with it in it
+
+      Examples:
+        | asked                              |
+        | refreshed the list of sessions     |
+        | asked for more sessions            |
 
     @desktop
     Scenario: One session operation at a time per project

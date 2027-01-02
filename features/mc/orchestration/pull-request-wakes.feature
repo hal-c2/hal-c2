@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39116
+#   https://github.com/pingdotgg/t3code/pull/39739
+#   https://github.com/pingdotgg/t3code/pull/39596
+#   https://github.com/pingdotgg/t3code/pull/26271
+#   https://github.com/pingdotgg/t3code/pull/37741
 #   https://github.com/pingdotgg/t3code/pull/37032
 #   https://github.com/pingdotgg/t3code/pull/33452
 #   https://github.com/pingdotgg/t3code/pull/34638
@@ -108,11 +113,36 @@ Feature: A thread hears when a pull request it owns needs attention
       | it is merged                 | It was merged.                 |
       | it is closed without merging | It was closed without merging. |
 
+  # Upstream #39739: agents were not told, and polled the pull request or asked the user to look.
+  @backlog @mc
+  Scenario: An agent is told that a merge or a close of a watched pull request wakes it
+    When an agent reads what the tool to watch a pull request does
+    Then it says a merge or a close wakes the thread once
+    And it tells the agent to end its turn rather than look again itself
+
   @mc
   Scenario: A merge that settles the thread settles it instead of waking it
     When it is merged and the MC reads "acme/app#12" again
     Then thread "t1" settles
     And the agent of "t1" is not woken
+
+  # Upstream #26271: a merge ended the watch without a word, so the agent went on saying it was
+  # still watching. The passing scenario above still settles the thread without waking it.
+  @mc @backlog @priority-high
+  Scenario: A merge is told to the agent that watches the pull request before its thread settles
+    Given the agent of "t1" watches "acme/app#12"
+    When member "maint" merges it into "main" as commit "3b2f958" and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
+    And the message says it was merged into main by maint as 3b2f958 and is no longer watched
+    And thread "t1" settles after the turn that answers it
+
+  # Upstream #26271: waking an agent about its own merge only costs a turn.
+  @mc @backlog
+  Scenario: A merge or a close the agent made itself does not wake it
+    Given the agent of "t1" watches "acme/app#12"
+    When the agent merges or closes "acme/app#12" with a command of its host's command-line tool
+    Then the watch ends and the agent of "t1" is not woken
+    But a merge the agent only asked for, to happen once the checks pass, wakes it when it happens
 
   @mc
   Scenario Outline: Reviews and comments wake the thread only from authors it trusts
@@ -585,6 +615,16 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the thread is woken once with "All 2 checks passed"
     And a later optional job on that commit does not wake it again
 
+  # Upstream #39596: a thread told that a check had failed never heard when the others were done.
+  @backlog @mc
+  Scenario: A watch that reported a failed check wakes once more when the rest finish
+    Given a thread watches the checks of a pull request
+    And the thread heard that "ci/lint" failed while "ci/e2e" and "ci/unit" were still running
+    When both of them pass on the same commit
+    Then the thread is woken once, told that every check has finished, 2 passed and "ci/lint" still failing
+    And a later job that passes on that commit does not wake it again
+    But a check waiting for a maintainer's approval counts as still running
+
   # Upstream #23863: a GitHub workflow that skips the change, such as a docs-only one, reports no
   # checks at all, and the watch waited forever.
   @mc
@@ -709,6 +749,23 @@ Feature: A thread hears when a pull request it owns needs attention
     Given a pull request already has completed check results or merge conflicts on its current head commit
     When a thread starts watching that pull request
     Then the first read establishes a baseline without waking the thread for results that already existed
+
+  # Upstream #39116: checks that failed during the watch's first read were taken for old news.
+  @backlog @mc
+  Scenario: Checks that fail while a watch is starting wake the thread
+    Given the checks of "acme/app#12" are still running
+    When the agent of "t1" watches "acme/app#12" and ends its turn
+    And the first time the MC reads "acme/app#12" one of its checks has failed
+    Then the agent of "t1" is woken about the failed check
+
+  # Upstream #37741: checks that passed before the watch's first read, up to two minutes later, never woke the thread.
+  @backlog @mc @priority-high
+  Scenario: Checks that pass seconds after a watch starts wake the thread
+    Given the checks of "acme/app#12" are still running
+    When the agent of "t1" starts watching "acme/app#12" and asks to be woken when its checks pass
+    Then "acme/app#12" is read at once, not at the next round of reads
+    When its checks pass half a minute later
+    Then the agent of "t1" is woken once about them
 
   # Upstream #24141: watching a pull request never woke the thread when GitHub's merge queue dropped it because the PR head's own checks stayed green.
   @mc

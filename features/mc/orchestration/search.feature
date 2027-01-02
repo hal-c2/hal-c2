@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39308
+#   https://github.com/pingdotgg/t3code/pull/39290
 #   https://github.com/pingdotgg/t3code/pull/36632
 #   https://github.com/pingdotgg/t3code/pull/36832
 #   https://github.com/pingdotgg/t3code/pull/29874
@@ -184,6 +186,14 @@ Feature: Searching threads by what was said
       | don’t   | don't |
       | don't   | don’t |
 
+  # Upstream #39290: the Turkish dotted capital I becomes two characters in lower case, so it never matched.
+  @backlog @mc @priority-low
+  Scenario: Finding in a thread matches a dotted capital İ typed as i
+    Given a message in "t1" says "Travel notes for İstanbul today"
+    When a client finds "istanbul" in "t1"
+    Then the MC answers with 1 match
+    And the match covers exactly the word "İstanbul"
+
   # Upstream #22553: a quote is stored as an encoded link, so phrases inside a quote or its
   # comment never matched, and words from the quote's hidden context did.
   @mc
@@ -193,6 +203,18 @@ Feature: Searching threads by what was said
     Then the MC answers with "Build search"
     And searching for "is this right" finds it too
     But a word from the text around the quote, which the message never showed, does not find it
+
+  # Upstream #39308: the line range a file reference shows was not searched.
+  @backlog @mc
+  Scenario Outline: Finding in a thread matches the line range a file reference shows
+    Given a message in "t1" has <reference> shown as "notes.ts · L42–64"
+    When a client finds "L42–64" in "t1"
+    Then the MC answers with 1 match
+
+    Examples:
+      | reference                                                 |
+      | a link to lines 42 to 64 of "src/notes.ts"                |
+      | an image link to lines 42 to 64 of "src/notes.ts"         |
 
   # Upstream #36832: message search finds smart apostrophes when scanning.
   @mc @shared @backlog-mobile

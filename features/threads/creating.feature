@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37208
 #   https://github.com/pingdotgg/t3code/pull/36704
 #   https://github.com/pingdotgg/t3code/pull/30597
 #   https://github.com/pingdotgg/t3code/pull/26495
@@ -345,6 +346,20 @@ Feature: Creating threads
     When the user sends the first message
     Then the user is told "Choose models and a base branch" and that each model gets its own worktree
     And nothing is sent
+
+  # Upstream #37208: moving a draft to another machine kept its text but dropped every model but one.
+  @backlog @desktop
+  Scenario Outline: A draft for several models keeps them when <who> moves it to another machine
+    Given a draft for "shop" has the models "Opus" and "GPT-5" chosen
+    And "shop" is also on the machine "studio"
+    When <who> moves the draft to "studio"
+    Then the draft keeps its text and both models
+    And moving it back keeps them too
+
+    Examples:
+      | who              |
+      | the user         |
+      | load balancing   |
 
   @backlog @desktop @priority-low
   Scenario: A model whose provider is not ready stops the whole request

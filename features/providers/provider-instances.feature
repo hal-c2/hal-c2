@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35343
+#   https://github.com/pingdotgg/t3code/pull/39114
+#   https://github.com/pingdotgg/t3code/pull/37936
 #   https://github.com/pingdotgg/t3code/pull/25513
 #   https://github.com/pingdotgg/t3code/pull/31337
 #   https://github.com/pingdotgg/t3code/pull/25204
@@ -231,6 +234,18 @@ Feature: Provider instances
       | Codex (hub)    | CH       |
       | Codex 'hub'    | CH       |
 
+  # Upstream #35343: "ClaudeProx" and "ClaudeAPI" both read "CL".
+  @backlog @desktop @mobile @priority-low
+  Scenario Outline: A capital inside an instance's name starts a new initial
+    Given the instance is shown as "<name>"
+    When the user sees its badge
+    Then the badge reads "<initials>"
+
+    Examples:
+      | name       | initials |
+      | ClaudeProx | CP       |
+      | ClaudeAPI  | CA       |
+
   # Legacy: packages/client-runtime/src/state/providerInstanceDisplay.ts (normalizeProviderAccentColor)
   @backlog @desktop @mobile @priority-low
   Scenario: A stored accent colour that is not a complete hex value is ignored
@@ -369,6 +384,16 @@ Feature: Provider instances
     Then providers are no longer checked in the background
     When the user resets the interval
     Then providers are checked on the default interval again
+
+  # Upstream #39114: one slow check emptied the model picker until the next one passed.
+  @backlog @shared
+  Scenario: A provider's models stay offered through one failed check
+    Given Codex was ready and its models are in the model picker
+    When its next health check fails
+    Then its models are still offered
+    And a new thread does not pick Codex by itself as its provider
+    When the check after that fails too
+    Then its models are no longer offered
 
   @desktop @mobile @backlog-mobile @backlog-mc
   Scenario Outline: Provider status headlines
@@ -613,6 +638,15 @@ Feature: Provider instances
     When the MC runs that provider's status probe and its timeout expires
     Then the MC escalates to SIGKILL after a short grace period
     And the status check completes with an unknown-login warning rather than hanging
+
+  # Upstream #37936: a broken command could fill the server's memory until its check timed out.
+  @backlog @priority-low
+  Scenario: A provider status check that prints without end fails instead of filling memory
+    Given a provider's command prints more than 8 MiB when its status is checked
+    When the MC runs that status check
+    Then the check fails saying the command printed too much
+    And nothing is read from the part it printed
+    But the history of a long Claude session is still read whole
 
   # Upstream #35492: adding a provider instance with ID "constructor", "toString", or "valueOf"
   # failed because the duplicate-ID check read inherited Object.prototype properties.

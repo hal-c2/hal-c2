@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32732
 #   apps/desktop-qt/src/native/ComposerController.cpp (the thread's draft, send, stop, images and a
 #     new thread's launch against the MC)
 #   apps/desktop-qt/tests/native/features/ComposerSteps.cpp, LaunchSteps.cpp
@@ -126,6 +127,20 @@ Feature: Sending a thread's turns to its MC
       Then the failed message is removed from the timeline and the user's new draft stays intact
       And a persistent "Copy message" toast stays visible until dismissed so the user can recover the failed text
       But if the composer is still empty, the failed message is restored into the composer
+
+    # Upstream #32732: a first message of only images whose send failed behind a new draft vanished
+    # without a word.
+    @backlog @desktop @priority-high
+    Scenario Outline: A message of only images that fails behind a new draft says so
+      Given the user sent a message of only an image and has already typed the next one
+      When <failure>
+      Then a notice says "<notice>" and that the new draft was kept
+      And it offers no text to copy
+
+      Examples:
+        | failure                                | notice                        |
+        | the connection drops during the send   | Message may not have been sent |
+        | the MC refuses the send                | Message not sent              |
 
     # Upstream #35076: a send the host never answered spun forever, and pressing Enter a second
     # time while a send was in flight was silently ignored.

@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39483
+#   https://github.com/pingdotgg/t3code/pull/37632
+#   https://github.com/pingdotgg/t3code/pull/38801
+#   https://github.com/pingdotgg/t3code/pull/37410
 #   https://github.com/pingdotgg/t3code/pull/31543
 #   https://github.com/pingdotgg/t3code/pull/32053
 #   https://github.com/pingdotgg/t3code/pull/33840
@@ -207,6 +211,19 @@ Feature: Starting the MC
     When the MC creates a secret it keeps on disk
     Then the secrets directory and the secret's file are not readable by other users
 
+  # Upstream #39483: a secret's name was joined to the secrets folder's path as it was.
+  @backlog @mc @priority-high
+  Scenario Outline: A secret cannot be stored outside the secrets folder
+    When the MC is asked to keep a secret under the name "<name>"
+    Then it is refused
+    And no file is written outside the MC's secrets folder
+
+    Examples:
+      | name          |
+      | ../settings   |
+      | nested/secret |
+      | nested\secret |
+
   # hal-c2#3834: how another MC tells this one's home inside a project from the project's files.
   @mc @priority-high
   Scenario: An MC marks its directories as an MC's when it starts
@@ -384,6 +401,15 @@ Feature: Starting the MC
       | SSL_CERT_DIR        |
       | NODE_EXTRA_CA_CERTS |
 
+  # Upstream #38801: started from a desktop launcher, "pnpm add -g" had no global folder, so
+  # providers installed with pnpm could not update.
+  @mc @backlog
+  Scenario: A provider installed with pnpm updates when only the login shell names pnpm's folder
+    Given the MC is started by a desktop launcher without PNPM_HOME
+    And the user's login shell exports PNPM_HOME
+    When the user updates a provider that was installed with pnpm
+    Then pnpm finds its global folder and the update succeeds
+
   @mc
   Scenario: A login shell that cannot be read does not stop the MC
     Given the user's login shell fails or does not answer when the MC asks for its PATH
@@ -406,6 +432,7 @@ Feature: Starting the MC
     When the MC starts
     Then the MC takes the PATH of the user's login session
 
+  # Upstream #37632: the PATH is read from the user's and the machine's settings too, so tools installed since the app started are found.
   @mc @priority-low
   Scenario: On Windows the MC repairs a stale environment from the user's settings
     Given the MC runs on Windows with an environment that predates the user's latest settings
@@ -565,6 +592,15 @@ Feature: Starting the MC
     When the user asks to undo the protection
     Then only the settings it wrote are removed
     And the service status says memory protection is off and how to turn it on
+
+  # Upstream #37410: on a kernel without the memory controller the status kept asking to run the protection again.
+  @backlog @mc @priority-low
+  Scenario: A kernel that cannot protect memory is named as the reason
+    Given the machine's kernel was started without the memory controller
+    When the user asks for the service status
+    Then it says memory protection is unavailable and that "cgroup_enable=memory" on the kernel command line turns it on
+    When the user asks to protect the service
+    Then it says only the kernel's choice of what to kill last can be set, and does not claim memory is protected
 
   # Upstream #27239
   @mc @backlog @priority-low

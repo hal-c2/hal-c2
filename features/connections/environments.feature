@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39771
+#   https://github.com/pingdotgg/t3code/pull/38281
+#   https://github.com/pingdotgg/t3code/pull/37151
 #   https://github.com/pingdotgg/t3code/pull/34944
 #   https://github.com/pingdotgg/t3code/pull/22629
 #   https://github.com/pingdotgg/t3code/pull/24716
@@ -267,6 +270,14 @@ Feature: Managing environments on a client
     Then the WSL backend restarts on that distro
     And sessions running on the old distro are interrupted
 
+  # Upstream #38281: a distro installed while the app ran was not offered until the app restarted.
+  @backlog @desktop @priority-low
+  Scenario: A WSL distro installed while the app runs is offered when settings are opened again
+    Given the user opened the WSL settings when only "Ubuntu" was installed
+    When the user installs "Debian" and opens those settings again
+    Then "Ubuntu" is shown at once and "Debian" joins it when Windows has answered
+    And searching the settings or the command palette finds "Debian" too
+
   @backlog @desktop
   Scenario: Windows runs when WSL is unavailable
     Given the user chose to run only WSL
@@ -327,6 +338,14 @@ Feature: Managing environments on a client
     When the user looks at the environments
     Then the WSL environment shows as connecting
     And no client tries to reach it until it is ready
+
+  # Upstream #37151: with both backends running only Windows could be chosen in the sharing settings.
+  @backlog @desktop @priority-low
+  Scenario: A WSL backend that runs beside Windows can be chosen in the sharing settings
+    Given the user runs both the Windows backend and the WSL distro "Ubuntu"
+    When the user opens the settings for sharing and access
+    Then both can be chosen there, each with its own paired clients
+    And a change made for "Ubuntu" leaves Windows as it was
 
   # Legacy: apps/web/src/connection/platform.ts, desktopLocal.ts (topology read failure vs empty topology)
   @backlog @desktop @priority-low
@@ -586,6 +605,14 @@ Feature: Managing environments on a client
     Given the Windows desktop launches a managed WSL backend
     When the WSL backend starts
     Then its working directory is the distro user's Linux home directory rather than the inherited Windows folder
+
+  # Upstream #39771: the home set in the distro's shell profile was ignored.
+  @backlog @desktop
+  Scenario: A WSL backend keeps its files where the distro's profile says
+    Given the login shell of "Ubuntu" exports HAL_C2_HOME as "/home/ana/.config/hal"
+    When the Windows desktop starts its backend in "Ubuntu"
+    Then the backend's database and its downloaded runtime are under "/home/ana/.config/hal"
+    But a HAL_C2_HOME that is not an absolute path is ignored
 
   # Upstream #22629: WSL environments showed inconsistent labels locally versus remotely, making
   # it hard to tell which Windows host a WSL backend belonged to.

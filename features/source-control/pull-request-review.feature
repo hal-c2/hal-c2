@@ -1,4 +1,28 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39213
+#   https://github.com/pingdotgg/t3code/pull/26760
+#   https://github.com/pingdotgg/t3code/pull/39315
+#   https://github.com/pingdotgg/t3code/pull/39840
+#   https://github.com/pingdotgg/t3code/pull/39648
+#   https://github.com/pingdotgg/t3code/pull/35300
+#   https://github.com/pingdotgg/t3code/pull/37898
+#   https://github.com/pingdotgg/t3code/pull/37864
+#   https://github.com/pingdotgg/t3code/pull/37853
+#   https://github.com/pingdotgg/t3code/pull/32707
+#   https://github.com/pingdotgg/t3code/pull/32842
+#   https://github.com/pingdotgg/t3code/pull/32364
+#   https://github.com/pingdotgg/t3code/pull/38141
+#   https://github.com/pingdotgg/t3code/pull/37096
+#   https://github.com/pingdotgg/t3code/pull/37703
+#   https://github.com/pingdotgg/t3code/pull/37605
+#   https://github.com/pingdotgg/t3code/pull/38858
+#   https://github.com/pingdotgg/t3code/pull/37826
+#   https://github.com/pingdotgg/t3code/pull/31419
+#   https://github.com/pingdotgg/t3code/pull/38004
+#   https://github.com/pingdotgg/t3code/pull/29083
+#   https://github.com/pingdotgg/t3code/pull/37007
+#   https://github.com/pingdotgg/t3code/pull/32911
+#   https://github.com/pingdotgg/t3code/pull/37745
 #   https://github.com/pingdotgg/t3code/pull/36660
 #   https://github.com/pingdotgg/t3code/pull/35466
 #   https://github.com/pingdotgg/t3code/pull/29784
@@ -751,6 +775,27 @@ Feature: Reviewing a pull request
     And passing over rows without resting reads nothing
     And a hover card for a listed pull request asks the host nothing
 
+  # Upstream #32842: a pull request opened from the list said "Comments (0)" until its activity loaded.
+  @backlog @desktop @priority-low
+  Scenario: Resting on a pull request in the list also reads its conversation
+    Given the pointer has rested on pull request 42 in the list for 150 ms
+    When the user opens pull request 42
+    Then its comments show at once, never as none
+    And the host is asked for its conversation only once
+
+  # Upstream #32911: resting on a link, a thread's pull request or the Code tab starts the reads the click needs.
+  @desktop @backlog @priority-low
+  Scenario Outline: Resting on <what> reads what the click needs
+    When the pointer rests on <what> for 150 ms
+    Then <read> is read, and the click that follows asks the host for nothing more
+    And passing over it without resting reads nothing
+
+    Examples:
+      | what                                  | read                         |
+      | a pull request link in a conversation | that pull request            |
+      | a thread's pull request row           | that pull request            |
+      | the Code tab of an open pull request  | the pull request's first diff |
+
   # Legacy: apps/web/src/components/pullRequest/PullRequestGhosts.tsx (detail ghost seeded from the list entry)
   @backlog @desktop
   Scenario: A pull request opened from the list already shows what the list knew
@@ -812,6 +857,13 @@ Feature: Reviewing a pull request
     Given the user has scrolled so that the heading of a long section is pinned at the top
     When the user folds that section
     Then its heading stays where it was and the user is not thrown to another place
+
+  # Upstream #39840: scrolling shrank the header and moved the screen reader back to the top.
+  @backlog @desktop
+  Scenario: Scrolling a pull request does not take a screen reader back to its header
+    Given the focus is on a button in the header of pull request 42, whose description is long
+    When a screen reader scrolls down through the description and the header shrinks
+    Then nothing moves the focus to the header
 
   @backlog @desktop
   Scenario: The conversation arrives after the rest
@@ -1202,6 +1254,20 @@ Feature: Reviewing a pull request
     Then "#12" links to issue 12 of the repository and "#7" to issue 7
     And the words around them are unchanged
 
+  # Upstream #39315: GitHub's names for emoji were shown as written.
+  @backlog @desktop @mobile @priority-low
+  Scenario Outline: GitHub's emoji names read as emoji in a pull request's text
+    Given the <part> of pull request 42 says "Shipped :tada: and `:tada:`"
+    When the user reads pull request 42
+    Then the first ":tada:" is shown as "🎉" and the one in code stays as written
+    And ticking a task below it in the description changes that task and no other
+
+    Examples:
+      | part                  |
+      | description           |
+      | body of a comment     |
+      | preview of a review   |
+
   # Upstream #30524: GitLab references were plain text; they now link in GitLab's own grammar.
   @backlog @desktop @mobile @priority-low
   Scenario Outline: A GitLab reference in a description or comment links where GitLab would
@@ -1462,6 +1528,14 @@ Feature: Reviewing a pull request
     Then the user sees an "error" toast "The reaction could not be saved"
     And the heart is not the user's
 
+  # Upstream #37853: a failed reaction also took back a newer choice that was still on its way.
+  @desktop @mobile @backlog @priority-low
+  Scenario: A failed reaction does not undo a newer choice
+    Given the user gave a comment a thumbs-up, took it back and gave it again before the host answered
+    When the host refuses the first of those while the last is still on its way
+    Then the thumbs-up is still shown as the user's
+    And what the host answers to the last one decides how it stays
+
   # Legacy: apps/web/src/components/pullRequest/PullRequestReactions.tsx (cannot react)
   @backlog @desktop @priority-low
   Scenario Outline: Where the user cannot react the reactions are only shown
@@ -1607,6 +1681,16 @@ Feature: Reviewing a pull request
     When the user chooses to show bot comments
     Then the bots' comments join the people's in time order
 
+  # Upstream #37096: the phone forgot these choices each time a pull request was opened.
+  @backlog @mobile @priority-low
+  Scenario: The phone remembers which pull request activity it shows
+    Given the user chose on the phone to show bot comments and to hide resolved ones
+    When the user opens another pull request, also after restarting the app
+    Then bot comments are shown and resolved ones are hidden
+    When the user follows a link to a resolved comment
+    Then that page shows everything
+    And the next pull request opens with the user's own choices
+
   # Upstream #30418: GitLab author names were plain text.
   # Upstream #30411: GitLab comments had no link back to their note.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
@@ -1687,6 +1771,20 @@ Feature: Reviewing a pull request
     When the user opens the timeline of pull request 42
     Then the headline shows its asterisks and is not emphasised
     And the comment shows "important" emphasised
+
+  # Upstream #39648: comments could not be reached with a screen reader's heading navigation.
+  @backlog @desktop @mobile
+  Scenario Outline: A screen reader moves from comment to comment by heading
+    Given <page> has a comment by "alice" and a later one by "bob"
+    When a screen reader user moves to the next heading twice
+    Then they reach the comment of "alice" and then the one of "bob"
+    And short events such as an added label are not headings
+
+    Examples:
+      | page                             |
+      | the timeline of pull request 42  |
+      | the summary of pull request 42   |
+      | the issue #7                     |
 
   @backlog @desktop @priority-low
   Scenario: Finished conversations are hidden until the user shows them
@@ -1861,6 +1959,15 @@ Feature: Reviewing a pull request
     And the user opens that conversation
     And the user edits their comment and saves it
     Then the comment reads as edited in the timeline
+
+  # Upstream #38141: opening a conversation put Unresolve where its toggle had been, so a second click in
+  # the same place reopened it.
+  @backlog @desktop
+  Scenario: Clicking twice in one place opens and closes a conversation in the timeline
+    Given pull request 42 has a resolved conversation the user may reopen
+    When the user opens it in the timeline and clicks again in the same place
+    Then the conversation is closed again
+    And it is still resolved
 
   @backlog @desktop
   Scenario: The timeline counts what it lists
@@ -2129,6 +2236,19 @@ Feature: Reviewing a pull request
     Then the line comment offers to be added to the review
     And it offers to be handed to an agent
 
+  # Upstream #35300: a second quote of a pull request's code could replace the first when they shared a line number or a pull request number.
+  @desktop @mobile @backlog
+  Scenario Outline: Two quotes of a pull request's code stay apart in the draft
+    Given the user handed <first> to the agent with the comment "why?"
+    When the user also hands over <second>
+    Then the draft holds both, and removing one leaves the other
+    And the agent is told which pull request and which side each comes from
+
+    Examples:
+      | first                                         | second                                               |
+      | removed line 1344 of "src/cart.ts"            | added line 1344 of "src/cart.ts"                     |
+      | line 455 of "src/a.ts" in "acme/shop#42"      | line 455 of "src/a.ts" in "other/shop#42"            |
+
   # Upstream #19701: selecting lines no longer depends on the host letting the user comment.
   @backlog @desktop
   Scenario: Lines of a pull request the user cannot comment on can still be handed to an agent
@@ -2232,6 +2352,14 @@ Feature: Reviewing a pull request
     When the user replies "Fixed" to a conversation
     Then the user sees an "error" toast "Reply could not be posted"
     And the reply box still holds "Fixed"
+
+  # Upstream #38004: the files folded and every open comment editor closed when the system went dark.
+  @backlog @desktop @priority-high
+  Scenario: An unsent line comment survives a switch between light and dark
+    Given the user is writing a line comment, a reply and an edit in the code of pull request 42
+    When the app's appearance changes from dark to light
+    Then all three editors are still open with what the user wrote
+    And the files the user opened are still open
 
   @backlog @desktop
   Scenario: Replying can be cancelled or sent from the keyboard
@@ -2413,6 +2541,28 @@ Feature: Reviewing a pull request
     Then the code warns "Some of this diff was not shown"
     And says the host withheld part of it
 
+  # Upstream #37007: a file whose diff GitHub leaves out for its size opened to an empty body.
+  @mc @desktop @mobile @backlog
+  Scenario Outline: A file whose diff the host left out for its size says so
+    Given <host> left the diff of "dist/app.min.js" out of pull request 42 because it is too large
+    When the user opens "dist/app.min.js" in its code
+    Then the file says its diff is too large to display
+    And <loading>
+
+    Examples:
+      | host   | loading                                              |
+      | GitHub | the user can load that one file's diff in its place  |
+      | GitLab | no way to load it is offered                         |
+
+  # Upstream #37007: one line of a minified file could be millions of characters long.
+  @mc @desktop @mobile @backlog @priority-low
+  Scenario: Very long lines in a diff loaded for one file are cut and say so
+    Given the diff of "dist/app.min.js" has a line of 2,500,000 characters
+    When the user loads the diff of "dist/app.min.js" on its own
+    Then that line shows its first 1,000 characters and how many more there are
+    And the note does not read as part of the code
+    And only that file's diff is sent to the client
+
   @backlog @desktop
   Scenario: A file the host withheld keeps the line counts the host reported
     Given the host withheld the changes of "dist/bundle.js" but reported 500 added and 20 removed lines
@@ -2466,6 +2616,13 @@ Feature: Reviewing a pull request
       | "../lib/cart.js"           | src/lib/cart.ts      |
       | require("../lib/cart")     | src/lib/cart.ts      |
       | an import that names nothing, of "../lib/cart" | src/lib/cart.ts |
+
+    # Upstream #32364: an alias import of a name with a dot in it was missed, or took another file.
+    Examples: Names with a dot, and imports with a query
+      | written                                                         | file                  |
+      | "~/lib/cart.logic"                                              | src/lib/cart.logic.ts |
+      | "~/lib/cart.logic", with an unrelated "z/cart.ts" also changed, | src/lib/cart.logic.ts |
+      | "../lib/cart?worker"                                            | src/lib/cart.ts       |
 
   # Legacy: apps/web/src/components/pullRequest/pullRequestFileOrder.logic.test.ts (ambiguous last segment)
   @backlog @desktop
@@ -2593,6 +2750,7 @@ Feature: Reviewing a pull request
     Given the user opened the file tree while reading the code of a pull request
     When the user reads the code of another pull request
     Then the file tree is open
+  # Upstream #26760: the phone orders a pull request's files as the desktop does, over all loaded files and not page by page.
   # Upstream #26730: the diff listed test files after all source while the tree kept them in their folders.
   @backlog @desktop @mobile
   Scenario: A pull request's diff lists its files in the file tree's order
@@ -2616,12 +2774,34 @@ Feature: Reviewing a pull request
     When the user chooses "2 test files hidden"
     Then the test files are in the diff and the file tree again
 
+  # Upstream #29083: Storybook stories stayed when tests were hidden and counted as code or docs.
+  @mc @desktop @mobile @backlog @priority-low
+  Scenario Outline: Storybook files of a pull request count as tests
+    Given pull request 42 changes "<path>"
+    When the user hides test files while reading its code
+    Then "<path>" is hidden
+    And its lines count as Tests in the pull request's split
+
+    Examples:
+      | path                     |
+      | src/cart.stories.tsx     |
+      | src/cart.stories.mdx     |
+
   # Upstream #26730: hiding test files is one remembered choice for pull request diffs and thread diffs.
   @backlog @desktop
   Scenario: Hidden test files stay hidden in the next diff the user reads
     Given the user hid test files while reading the code of pull request 42
     When the user opens the diff of a thread's changes, or the code of another pull request
     Then test files are hidden there too
+
+  # Upstream #39213: expanding every file also expanded the hidden test files.
+  @backlog @desktop
+  Scenario: Expanding or collapsing all files leaves hidden test files as they were
+    Given the user collapsed "src/cart.test.ts" and then hid test files
+    When the user expands all files
+    Then every file that is shown is expanded
+    When the user shows the test files again
+    Then "src/cart.test.ts" is still collapsed
 
   # Upstream #26730: a file asked for by a link stays visible with test files hidden.
   @backlog @desktop
@@ -2749,6 +2929,7 @@ Feature: Reviewing a pull request
       | edit it                       |
       | load more replies of its thread |
 
+  # Upstream #32707: GitHub comments or reviews past ten pages count as cut short, not only review threads.
   @mc
   Scenario Outline: A very long conversation is cut short and says so
     Given a pull request on <host> whose conversation runs to more than ten full pages
@@ -2828,6 +3009,15 @@ Feature: Reviewing a pull request
     When the user opens its code
     Then "db/seed.sql" is listed with its added and removed line counts and no changes
 
+  # Upstream #31419: GitHub leaves out the changes of files at the end of a long page, and they looked like empty files.
+  @mc @backlog
+  Scenario: A GitHub pull request of more than 300 files keeps every file's changes
+    Given a GitHub pull request changes 1,477 files, and GitHub leaves out changes and counts at the end of pages longer than 30 files
+    When the user opens its code and reads through all its pages
+    Then every changed text file has its line counts and its changes
+    And one commit of that pull request does too
+    And a file GitHub withholds for its own size is listed with its counts and said to be withheld
+
   @mc
   Scenario Outline: A changed file that cannot be expanded says why
     Given <situation>
@@ -2895,6 +3085,15 @@ Feature: Reviewing a pull request
     Given Azure DevOps refuses to hand over the contents of one changed file
     When the user opens the code of the pull request
     Then that file is listed in its place without its changes
+
+  # Upstream #37745: Azure DevOps can name a deleted file only by its old path, and such files were left out.
+  @mc @desktop @mobile @backlog @priority-low
+  Scenario: A file an Azure DevOps pull request deletes is listed with its removed lines
+    Given an Azure DevOps pull request deletes "src/old.ts" and the host gives only the file's original path
+    When the user opens its code
+    Then "src/old.ts" is listed as deleted, with the lines it held
+    And the count of changed files includes it
+    And the user can mark it as viewed and take the mark back
 
   # Left for the MC: it reads the checks with a GraphQL query, and GitHub has conditional
   # reads for its REST API alone.
@@ -3135,6 +3334,15 @@ Feature: Reviewing a pull request
     When the user opens its code
     Then that file is listed without its lines
     And the slice says it was cut short
+
+  # Upstream #37898: a file GitLab held back for its size had no counts and opened empty.
+  @mc @desktop @mobile @backlog
+  Scenario: A file GitLab holds back for its size shows its counts and loads when asked
+    Given a GitLab merge request adds 20,000 lines in "src/huge.txt", which GitLab holds back for its size
+    When the user opens its code
+    Then "src/huge.txt" is listed with 20,000 added and 0 removed lines, and offers to load its changes
+    When the user asks to load them
+    Then the added lines are shown
 
   # hal-c2#3045
   @mc @priority-low
@@ -3817,6 +4025,13 @@ Feature: Reviewing a pull request
     Then the guide is written
     And a thread worktree made in that repository still runs the hook
 
+  # Upstream #37826: the writer of a review guide no longer loads the checkout's own Claude settings.
+  @mc @plugin-claude @backlog @priority-high
+  Scenario: A review guide is written without the pull request's own Claude settings
+    Given a pull request adds Claude settings of its own to the repository
+    When Claude writes the guide of that pull request
+    Then only the user's own Claude settings apply
+
   @backlog @shared @mc @priority-low
   Scenario: Review guides are hidden until the beta is turned on
     Given "Review guides (beta)" is off in Settings › Source Control
@@ -3862,6 +4077,7 @@ Feature: Reviewing a pull request
     When the MC stores the guide
     Then the stop shows one excerpt of "src/report.ts", lines 8 to 20
 
+  # Upstream #37864: a guide rewritten for a new push went on showing the excerpts of the push before it.
   # Upstream #23225: a guide took a cached diff page as complete before the fresh one arrived.
   @backlog @shared @priority-low
   Scenario: A guide reads the pull request's current diff, not one cached from an earlier revision
@@ -3965,6 +4181,14 @@ Feature: Reviewing a pull request
     When the user comments on a line of a stop's excerpt
     Then the comment joins the pending review the Code tab collects
     And "Finish review" on the last stop opens the composer with the pending comments
+
+  # Upstream #38858: a file listed under a stop, beside its excerpts, could only be read.
+  @backlog @shared @priority-low
+  Scenario: A file listed under a guide's stop can be commented on
+    Given a stop of the guide of pull request 42 also lists "src/tax.ts" without an excerpt of it
+    When the user opens "src/tax.ts" there and comments on a changed line
+    Then the comment shows under that line and joins the pending review
+    And a user who may not comment on pull request 42 can only read it
 
   @backlog @shared @priority-low
   Scenario: Asking about a stop opens a thread beside the guide
@@ -4388,6 +4612,19 @@ Feature: Reviewing a pull request
         | the commits              | its commits                           |
         | one commit               | that commit's changes                 |
 
+    # Upstream #37703: links that end in a tab or a commit opened Forgejo and Gitea pull requests at their summary.
+    @backlog @desktop @mobile
+    Scenario Outline: A Forgejo or Gitea link ending in <ending> opens <shown>
+      Given "acme/shop" is a project on a Forgejo or Gitea host with pull request 7
+      When the user follows a link to pull request 7 that ends in "<ending>"
+      Then pull request 7 opens at <shown>
+
+      Examples:
+        | ending                  | shown                  |
+        | /pulls/7/files          | its changed files      |
+        | /pulls/7/commits        | its commits            |
+        | /pulls/7/commits/abc123 | that commit's changes  |
+
   # Upstream #34168: files marked Viewed folded, but unfolded again when the Code tab was reopened
   # or the commit scope changed, while their Viewed tick stayed.
   Rule: A file marked viewed stays folded
@@ -4414,6 +4651,26 @@ Feature: Reviewing a pull request
       Given "src/cart.ts" is marked viewed in pull request 42
       When the user expands every file
       Then "src/cart.ts" is not folded
+
+    # Upstream #37605: files marked Viewed opened unfolded on the phone, and a mark changed elsewhere did not change the fold.
+    @backlog @desktop @mobile
+    Scenario Outline: A file folds and unfolds with its viewed mark, wherever the mark is changed
+      Given "src/cart.ts" is <before> in pull request 42 and its code is open
+      When "src/cart.ts" is marked <after> on the code host and HAL-C2 reads the marks again
+      Then "src/cart.ts" is <fold>
+
+      Examples:
+        | before     | after      | fold       |
+        | not viewed | viewed     | folded     |
+        | viewed     | not viewed | not folded |
+
+    # Upstream #37605: opening a viewed file by its header wins over its mark.
+    @backlog @desktop @mobile
+    Scenario: A viewed file the user opens stays open and stays viewed
+      Given "src/cart.ts" is marked viewed in pull request 42 and is folded
+      When the user opens "src/cart.ts" by its header, or follows a link to it
+      Then "src/cart.ts" is shown and is still marked viewed
+      And it stays open when the viewed marks arrive afterwards
 
     # Upstream #24151: on hosts whose viewed marks are tracked locally, re-ticking a file after a
     # new push left it falsely displayed as Viewed even though the underlying revision changed.

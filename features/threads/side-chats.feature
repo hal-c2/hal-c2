@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38323
+#   https://github.com/pingdotgg/t3code/pull/32213
+#   https://github.com/pingdotgg/t3code/pull/32907
+#   https://github.com/pingdotgg/t3code/pull/37228
+#   https://github.com/pingdotgg/t3code/pull/38350
 #   https://github.com/pingdotgg/t3code/pull/31931
 #   https://github.com/pingdotgg/t3code/pull/32117
 #   https://github.com/pingdotgg/t3code/pull/31360
@@ -145,6 +150,17 @@ Feature: Side chats beside a thread
     And its next message has nothing of the side chat
     And the side chat can be brought back once "Plan billing" is done
 
+  # Upstream #38323: bringing a side chat back copied a summary and had to wait for the thread to be idle.
+  # It replaces "Bring back" above once the clients carry it.
+  @backlog @shared @priority-high
+  Scenario: A side chat is added to its thread's message while the thread works
+    Given the user has sent a message in a side chat of "Plan billing"
+    And "Plan billing" is running
+    When the user adds the side chat to "Plan billing" twice
+    Then the draft of "Plan billing" holds one reference to the side chat
+    And once it is sent the agent of "Plan billing" can read the side chat through it
+    And choosing the reference opens the side chat beside the thread
+
   # Upstream #26901
   @mc
   Scenario: Side chats stay out of every list
@@ -160,6 +176,14 @@ Feature: Side chats beside a thread
     Then the user can reopen it beside the thread
     And reopening the last closed tab reopens it too
 
+  # Upstream #32907: going from a side chat's subagent to its parent opened the side chat as a page
+  # of its own, away from its thread.
+  @backlog @desktop
+  Scenario: The parent of a side chat's subagent opens beside the side chat's thread
+    Given a side chat of "Plan billing" started a subagent and the user is looking at the subagent
+    When the user opens the subagent's parent
+    Then "Plan billing" opens with the side chat beside it
+
   # Upstream #26901
   @backlog-desktop @backlog-mobile @shared @mc
   Scenario Outline: A side chat is deleted when <when>
@@ -172,6 +196,31 @@ Feature: Side chats beside a thread
       | the user closes it before sending anything        |
       | the user deletes it from its header               |
       | "Plan billing" is deleted                         |
+
+  # Upstream #32213: an archived thread's side chats kept working with no way to reach them.
+  @backlog @mc @shared
+  Scenario: Archiving a thread archives its side chats and stops their work
+    Given "Plan billing" has a side chat whose agent is working and a message queued behind it
+    When the user archives "Plan billing"
+    Then the side chat is archived with it
+    And the side chat's agent is stopped and its queued message is cancelled
+
+  # Upstream #32213: unarchiving brings back what the archive took along, and no more.
+  @backlog @mc @shared
+  Scenario: Unarchiving a thread brings back only the side chats archived with it
+    Given the user archived one side chat of "Plan billing" by itself
+    And another side chat was archived together with "Plan billing"
+    When the user unarchives "Plan billing"
+    Then the side chat archived together with it is listed in its details again
+    And the side chat archived by itself stays archived
+
+  # Upstream #32213: one busy side chat used to fail the whole archive.
+  @backlog @mc
+  Scenario: A side chat waiting on delegated work does not keep its thread from being archived
+    Given a side chat of "Plan billing" waits on a task it delegated
+    When the user archives "Plan billing"
+    Then "Plan billing" is archived
+    And that side chat stays active and can still receive the task's result
 
   # Upstream #31709: the phone starts side chats with /side and /btw; on a phone the side chat
   # opens as a page of its own, on a tablet beside the thread.
@@ -196,6 +245,22 @@ Feature: Side chats beside a thread
     When the user sends it
     Then the user is told a side chat takes text only
     And the draft keeps the image
+
+  # Upstream #38350: an image, file or reference had to be taken off before "/side" was accepted.
+  @shared @backlog
+  Scenario: A side chat question carries the draft's attachments and references
+    Given the draft of "Plan billing" holds "/side what is this?", an image and a file reference
+    When the user starts the side chat with it
+    Then the side chat's first message is "what is this?" with the image and the reference
+    And the draft of "Plan billing" is empty
+
+  # Upstream #38350: a side chat that failed to start must not lose what was sent to it.
+  @shared @backlog
+  Scenario: A side chat that does not start gives its question back
+    Given the user started a side chat of "Plan billing" with a question and an image
+    And the user has since typed "and the totals?" in the draft
+    When the side chat cannot be started
+    Then the draft holds the question, the image and "and the totals?"
 
   # Upstream #26901: the phone lists them to answer them.
   @backlog @mobile
@@ -268,3 +333,17 @@ Feature: Side chats beside a thread
     Given a thread is currently running a turn with either Steer or Queue mode selected
     When the user types a draft starting with "/btw " or "/side "
     Then the submit button shows the normal send arrow rather than the steer or queue icon
+
+  # Upstream #37228: a queued message edited into /btw was saved, and later sent, as a message of the main thread.
+  @backlog @desktop @mobile
+  Scenario Outline: A queued message cannot be edited into a side chat question
+    Given "Can you explain this part?" is queued in a thread at work
+    When the user edits it to "<command> Can you explain this part?" and saves
+    Then the user is told the queued message was not updated
+    And the edited text stays in the composer
+    And the queued message still reads "Can you explain this part?"
+
+    Examples:
+      | command |
+      | /btw    |
+      | /side   |

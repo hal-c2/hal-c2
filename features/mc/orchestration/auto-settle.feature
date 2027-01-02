@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39835
 #   https://github.com/pingdotgg/t3code/pull/36896
 #   https://github.com/pingdotgg/t3code/pull/24617
 #   https://github.com/pingdotgg/t3code/pull/17789
@@ -175,6 +176,15 @@ Feature: Threads settle on their own
       | has background tasks still running               |
       | received a message less than two minutes ago     |
       | is snoozed and has not woken since               |
+
+  # Upstream #39835: a thread settled while a dev server still ran in its terminal.
+  @backlog @mc
+  Scenario: A thread whose terminal still runs a command does not auto-settle
+    Given thread "t1" finished its last turn 10 days ago
+    And a dev server is running in a terminal of "t1"
+    When the MC sweeps for threads to settle
+    Then thread "t1" is not settled
+    But a terminal that only waits at its prompt does not hold it back
 
   # Upstream #22202: only a failure wakes a snoozed thread early. A run that finished is the
   # agent working on, so the snooze still holds.

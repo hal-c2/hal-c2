@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39035
+#   https://github.com/pingdotgg/t3code/pull/39415
+#   https://github.com/pingdotgg/t3code/pull/39393
+#   https://github.com/pingdotgg/t3code/pull/39497
+#   https://github.com/pingdotgg/t3code/pull/38045
+#   https://github.com/pingdotgg/t3code/pull/37948
+#   https://github.com/pingdotgg/t3code/pull/37947
 #   https://github.com/pingdotgg/t3code/pull/17316
 #   https://github.com/pingdotgg/t3code/pull/26267
 #   apps/server-ex/lib/hal_c2/web/protocol.ex (preview, previewAutomation and localServers shapes; unknown MC)
@@ -117,6 +124,7 @@ Feature: Preview across MCs and devices
     Then its row shows "localhost:47123" and, below it, the terminal and process that run it
     And pointing at the row leaves that text in view beside Stop
 
+  # Upstream #39393: a modified click on a server of another machine forwards its port and opens the forwarded address.
   # Upstream #26267: as with pull request links, a modified or middle click opens the system browser.
   @backlog @desktop
   Scenario Outline: A dev server can be opened in the system browser
@@ -130,12 +138,51 @@ Feature: Preview across MCs and devices
       | mod-clicks                      | the system browser opens it at an address this client can reach |
       | middle-clicks                   | the system browser opens it at an address this client can reach |
 
+  # Upstream #38045: the phone opens the page on the phone, over the connection it already has.
+  # Upstream #37948: the desktop opens another machine's localhost at its own address, never one of its own servers.
+  # Upstream #37947: the environment carries each connection over the client's own connection to it, on every connection mode.
   @backlog @desktop @mobile @priority-low
   Scenario: A client with no MC of its own forwards a dev server's port itself
     Given the client is connected to an MC on another machine and its own machine runs no MC
     And a dev server on that machine listens on port 3000 for that machine only
     When the user opens a browser tab at "http://localhost:3000" for a thread on that MC
     Then the client listens on its own machine and carries the page over its connection to the MC
+
+  # Upstream #37947: a forwarded connection stayed open only as long as its session may use the machine.
+  @backlog @mc @desktop @mobile @priority-high
+  Scenario: A client's forward closes when its access is revoked
+    Given a client carries a dev server's page from an MC on another machine over its own connection
+    When an administrator revokes that client's session
+    Then the page's open connections to the dev server close
+    And no new ones are made
+    But renewing the session leaves them open
+
+  # Upstream #38045: on the phone a dev server's page was only a picture of the host's browser.
+  @backlog @mobile
+  Scenario Outline: The user opens a dev server's page on the phone itself
+    Given the phone is connected to "cups", where a dev server listens on port 5173 for that machine only
+    When the user opens the page on this device from <place>
+    Then the phone shows the page with "localhost:5173" as its address
+    And the page reloads as the dev server's files change
+
+    Examples:
+      | place                                      |
+      | the menu of the thread's browser tab       |
+      | a long press on the link in a reply        |
+
+  # Upstream #37947: the environment marks a refused port, so a proxy's failure is not mistaken for it.
+  # Upstream #38045: a port nothing listens on is told apart from a machine out of reach.
+  @backlog @desktop @mobile
+  Scenario Outline: A forwarded page that cannot load says what is in the way
+    Given a client opens "http://localhost:5199" for a thread on "cups"
+    And <situation>
+    Then the page says "<message>"
+    And nothing on the user's own machine is opened in its place
+
+    Examples:
+      | situation                                | message                                         |
+      | "cups" cannot be reached                 | Not connected to cups                           |
+      | nothing listens on port 5199 on "cups"   | Nothing is listening on port 5199 on cups       |
 
   # Until then a forward through an MC on another machine would listen on that machine.
   @desktop
@@ -155,6 +202,15 @@ Feature: Preview across MCs and devices
     Given a browser tab for a thread on another machine cannot reach "http://localhost:3000"
     When the user chooses "Open in the environment's browser"
     Then the tab reopens in that environment's browser with the same address, size and profile
+
+  # Upstream #39497: a page could get a PDF of any host loaded in the user's own browser.
+  # Dropped: the MC has no browser of its own; the desktop draws every page and its PDFs itself.
+  @dropped @desktop
+  Scenario: A PDF in the environment's browser is shown only from that environment
+    Given a browser tab runs in the environment's own browser
+    When its page goes to a PDF on an unrelated host
+    Then the PDF is not loaded outside that browser
+    But a PDF the environment itself serves is shown
 
   # A dev server on the thread's machine is usually reachable only from that machine, and
   # its pages, cookies and sign-in callbacks expect the address "localhost". The MC on the
@@ -250,3 +306,47 @@ Feature: Preview across MCs and devices
       When the user opens the link
       Then the thread gets a browser tab at "http://localhost:3000/cart"
       And the system browser opens "/cart" on the address the desktop's MC forwards to the dev server
+
+    # Upstream #39393: only the app's own browser tabs reached a server on another machine; a database
+    # client or curl could not. HAL-C2's MC refuses a port no tab of the thread names ("Only a dev server
+    # a thread has a tab for is forwarded"); asking for the forward by hand has to become a second way in.
+    @backlog @mc @desktop
+    Scenario Outline: The user forwards a port of the thread's machine to this one
+      When the user asks to forward <port> of the second MC's machine from <place>
+      Then any program on this machine reaches that server at the same port of "localhost"
+      And the forward shows which port it has here, a free one where the same port is taken
+      And nothing outside this machine can use it
+
+      Examples:
+        | port                       | place                            |
+        | the listed dev server 3000 | the thread's list of servers     |
+        | port 5432, typed by number | the command palette              |
+
+    # Upstream #39393: a forward made by hand holds a port here until it is stopped.
+    @backlog @mc @desktop
+    Scenario: The user sees and stops the ports they forwarded
+      Given the user forwarded port 3000 of the second MC's machine
+      When the user lists the forwarded ports
+      Then port 3000 is listed with its machine, and can be opened in the browser, copied or stopped
+      When the user stops it
+      Then this machine no longer listens on it and its open connections are closed
+      And quitting the app stops every forward the user made
+
+    # Upstream #39415: anyone who could operate a terminal reached every local port of the host, and its
+    # owner could not turn that off.
+    @backlog @mc @desktop @mobile
+    Scenario: A machine's owner stops other machines from reaching its local servers
+      Given the client's MC forwards port 3000 for a thread on the second MC
+      When the user turns off reaching local servers from other machines on the second MC
+      Then the forward's open connections close at once and new ones are refused
+      And clients no longer offer to forward a port of that machine or to open its local pages
+      When the user turns it on again
+      Then port 3000 can be forwarded again
+
+    # Upstream #39035: the phone said it was not connected when the server was only too old to forward the page.
+    @backlog @mobile @priority-low
+    Scenario: A dev server page on an MC too old to forward it asks for an update
+      Given the phone is connected to "Build box", whose version cannot forward a dev server
+      When the user opens a dev server of "Build box" on the phone
+      Then the page says to update HAL-C2 on "Build box"
+      And it does not say that the phone is disconnected or that nothing listens on the port

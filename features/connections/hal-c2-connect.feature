@@ -1,4 +1,19 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38971
+#   https://github.com/pingdotgg/t3code/pull/26040
+#   https://github.com/pingdotgg/t3code/pull/39763
+#   https://github.com/pingdotgg/t3code/pull/39482
+#   https://github.com/pingdotgg/t3code/pull/32859
+#   https://github.com/pingdotgg/t3code/pull/24642
+#   https://github.com/pingdotgg/t3code/pull/38420
+#   https://github.com/pingdotgg/t3code/pull/39214
+#   https://github.com/pingdotgg/t3code/pull/37636
+#   https://github.com/pingdotgg/t3code/pull/34194
+#   https://github.com/pingdotgg/t3code/pull/38892
+#   https://github.com/pingdotgg/t3code/pull/37823
+#   https://github.com/pingdotgg/t3code/pull/29391
+#   https://github.com/pingdotgg/t3code/pull/37820
+#   https://github.com/pingdotgg/t3code/pull/38741
 #   https://github.com/pingdotgg/t3code/pull/26542
 #   https://github.com/pingdotgg/t3code/pull/33967
 #   https://github.com/pingdotgg/t3code/pull/23620
@@ -146,6 +161,20 @@ Feature: HAL-C2 Connect
     When a device signed in to the same account chooses it
     Then the device connects through the MC's tunnel address
 
+  # Upstream #26040: a cloudflared from the path or an override could still trust the compromised
+  # eMudhra certificates. Dropped with HAL-C2 Connect.
+  @dropped @mc
+  Scenario Outline: A tunnel client that trusts compromised certificates is not used
+    Given <found> is a cloudflared release older than the one that stopped trusting them
+    When the MC picks the tunnel client to run
+    Then <outcome>
+
+    Examples:
+      | found                              | outcome                                                       |
+      | the cloudflared on the path        | it is passed over and the managed release is installed        |
+      | the cloudflared the operator named | the tunnel is unavailable, saying which release is needed     |
+      | the managed copy                   | it is replaced before a tunnel opens                          |
+
   @dropped @mc
   Scenario: The relay brokers a credential the device redeems directly
     Given a linked MC
@@ -174,11 +203,31 @@ Feature: HAL-C2 Connect
     When a relay request arrives for another environment or another account
     Then the MC refuses it
 
+  # Upstream #39482: relinking replaced the key an active link trusted and kept its tunnel.
+  # Dropped with the rest of HAL-C2 Connect.
+  @dropped @mc
+  Scenario: A linked MC cannot be linked again with another key
+    Given the MC is linked to the account
+    When a link for the same MC is asked for with a different key
+    Then the relay refuses it, saying to unlink the MC first
+    And linking again with the same key still works
+
   @dropped @mc
   Scenario: The tunnel exposes only the MC's loopback origin
     Given a linked MC
     When a request through the tunnel carries forwarded authority headers
     Then the MC's link proof rejects it
+
+  # Upstream #39763: the relay replaced the answer that says nothing listens on a port, so
+  # forwarding was not offered.
+  # Dropped with the rest of HAL-C2 Connect; over the cluster the port is forwarded by the MC on the
+  # user's own machine.
+  @dropped @mc @desktop
+  Scenario: A dev server's port is forwarded from an MC reached through the relay
+    Given the desktop reaches an MC on another machine through the relay
+    When the desktop asks the MC for a port nothing listens on
+    Then the refusal arrives as the MC wrote it
+    And the desktop still offers to forward the ports that do answer
 
   @dropped @mc
   Scenario: Unlinking stops relay access
@@ -341,6 +390,15 @@ Feature: HAL-C2 Connect
     When the operator runs the connect command
     Then it prints a browser link and a short code
     And continues once the code is approved on another device
+
+  # Upstream #39214: one check for the approval that never got an answer held up the sign-in until the
+  # code expired. Dropped with HAL-C2 Connect.
+  @dropped @mc
+  Scenario: A device code sign-in goes on after one check for approval gets no answer
+    Given an operator is signing in with a device code
+    And one check whether the code was approved is never answered
+    When the operator approves the code on another device
+    Then that check is given up after ten seconds and the next one completes the sign-in
 
   @dropped @mc
   Scenario: The operator chooses between the browser and a device code while signing in
@@ -656,6 +714,15 @@ Feature: HAL-C2 Connect
     Given the user signed in to HAL-C2 Connect earlier
     When the app starts with that sign-in restored
     Then the user is not offered the HAL-C2 Connect setup
+
+  # Upstream #24642: starting offline read as signed out and deleted the saved environments.
+  # Dropped with HAL-C2 Connect; directly paired environments are kept whatever the network does.
+  @dropped @desktop @mobile
+  Scenario: Starting the app offline keeps the account's saved environments
+    Given the user is signed in to HAL-C2 Connect and has saved environments
+    When the app starts without a network
+    Then the saved environments are still listed
+    And they are removed only once the sign-in service confirms the user is signed out
 
   @dropped @desktop
   Scenario: Setup publishes this machine with both choices on by default
@@ -1195,6 +1262,14 @@ Feature: HAL-C2 Connect
     When the host connects to the relay
     Then it reports that other devices cannot reach it and why
 
+  # Upstream #37636: a host removed from T3 Connect was told to restart, which cannot help, instead of to link again.
+  # Dropped with HAL-C2 Connect.
+  @dropped @mc @shared
+  Scenario: A host removed from Connect is told to link again
+    Given a host whose relay address was taken away while its tunnel kept running
+    When the host checks that other devices can reach it
+    Then it says its address no longer points to this machine and to link it again, not to restart
+
   # Upstream #22903: an abandoned browser sign-in left T3 Connect's social sign-in stuck for minutes,
   # fixed with a Cancel bar. Upstream #23038 replaced that with Clerk's own fix. Dropped: Connect is
   # not supported yet.
@@ -1272,6 +1347,16 @@ Feature: HAL-C2 Connect
     Given "server" was added through HAL-C2 Connect
     When the user asks to remove "server"
     Then the user is told whether "server" stays registered on their Connect account
+
+  # Upstream #38420: Deny on one client said it worked after another client had approved the device.
+  # Dropped with HAL-C2 Connect; a machine joins a cluster by invite, with no approval to deny.
+  @dropped @mc
+  Scenario: Denying a device that another client already approved says it is too late
+    Given two clients show the same request of a new device to connect
+    And the user approved the device on the first client
+    When the user denies it on the second client
+    Then the second client says the request is no longer waiting
+    And the device stays connected until it is revoked
 
   # Upstream #22747: a relay client download stopped by quitting the app left an install that
   # never recovered. Dropped: HAL-C2 Connect is not supported yet.
@@ -1351,6 +1436,15 @@ Feature: HAL-C2 Connect
     When the user retries after the network recovers
     Then Connect sign-in becomes available without restarting
 
+  # Upstream #32859: Escape in the Clerk sign-in dialog also closed Settings behind it.
+  # Dropped because HAL-C2 does not use T3 Connect or Clerk. The theme editor, the other layer over
+  # Settings, has its own scenario in navigation/theme-editor.feature.
+  @dropped @desktop
+  Scenario: Escape in the Connect sign-in dialog leaves Settings open
+    Given the user opened Connect sign-in from Settings
+    When the user presses Escape
+    Then only the sign-in dialog closes
+
   # Upstream #33967: Connect status distinguishes publishing from remote access.
   # Dropped because HAL-C2 has no T3 Connect relay.
   @dropped @mc
@@ -1374,6 +1468,14 @@ Feature: HAL-C2 Connect
     Given the relay has notifications for two devices
     When Apple delays delivery to the first device
     Then the relay proceeds with the second device
+
+  # Upstream #38971: a failed check of who owns a device let a notification go to its previous owner.
+  # HAL-C2 does not use the hosted push relay.
+  @dropped @mc @mobile
+  Scenario: A notification whose owner cannot be checked is not delivered
+    Given the relay has queued a notification for a device
+    When the relay cannot check whether the device still belongs to the same account
+    Then the notification is dropped rather than sent
 
   # Upstream #29764: guests of a forked thread can expand the commands it inherited.
   # HAL-C2 does not offer hosted guest links.
@@ -1468,3 +1570,55 @@ Feature: HAL-C2 Connect
     When the owner sends that message to an agent
     Then the document's extracted text sidecar is created for the agent
     And if sending fails and rolls back, the sidecar is removed with the attachment
+
+  # Upstream #38741: unlinking reported the relay as unavailable when the tunnel's DNS record was
+  # already gone, and left the tunnel behind. Dropped: HAL-C2 has no Connect relay.
+  @dropped @mc
+  Scenario: Unlinking finishes when the tunnel's DNS record is already gone
+    Given the DNS record of the environment's tunnel was already removed
+    When the user unlinks the environment
+    Then the link and its tunnel are removed and no failure is reported
+
+  # Upstream #37820: an environment linked to a second account could still alert the first one's
+  # devices. Dropped: HAL-C2 has no Connect relay or accounts.
+  @dropped @mc
+  Scenario: Linking to another account stops alerts to the previous one
+    Given the environment is linked to one relay account
+    When the user links it to another account
+    Then the first account's devices get no more activity from the environment
+
+  # Upstream #29391: a guest link could be made only on the web and desktop.
+  # Dropped with guest links: HAL-C2 has no hosted sharing service.
+  @dropped @mobile
+  Scenario: A guest link is made from the phone
+    Given guest links are turned on for the environment of "Fix login"
+    When the user chooses "Share with guest" for "Fix login" on the phone
+    Then a link that works once and expires in 24 hours can be copied or shared
+    And the user is told a new link ends the one already in use
+
+  # Upstream #37823: any client that could change relay preferences could also point the relay at
+  # another server; setting it up now needs a permission of its own. Dropped: HAL-C2 has no
+  # Connect relay.
+  @dropped @mc
+  Scenario: Setting up the relay needs the administrative relay permission
+    Given a client paired with the standard permissions
+    When it tries to set up or replace the environment's relay
+    Then the MC refuses it for the missing permission
+    And the client can still turn the relay's alerts on and off
+
+  # Upstream #38892: a phone or other remote client with the relay permission could not link the
+  # environment, so turning on Live Activities did nothing. Dropped: HAL-C2 has no Connect relay.
+  @dropped @mc @mobile
+  Scenario: A remote client with the relay permission can link the environment
+    Given a phone paired over the tailnet may set up the relay and the environment is not linked
+    When the user turns on Live Activities on the phone
+    Then the environment is linked for alerts only, without opening a tunnel
+
+  # Upstream #34194: an environment removed from one account could not be linked to another from an
+  # app. Dropped: HAL-C2 has no Connect relay or accounts.
+  @dropped @mc
+  Scenario: An environment removed from one account can be linked to another
+    Given the environment's link was revoked when it was removed from its account
+    When the user links it to a different account from the app
+    Then the new link replaces the revoked one
+    But a link still in use by another account is not replaced

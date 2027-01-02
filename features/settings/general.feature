@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39224
+#   https://github.com/pingdotgg/t3code/pull/33078
+#   https://github.com/pingdotgg/t3code/pull/38565
+#   https://github.com/pingdotgg/t3code/pull/37893
+#   https://github.com/pingdotgg/t3code/pull/38651
+#   https://github.com/pingdotgg/t3code/pull/38649
+#   https://github.com/pingdotgg/t3code/pull/37954
+#   https://github.com/pingdotgg/t3code/pull/35305
 #   https://github.com/pingdotgg/t3code/pull/33131
 #   https://github.com/pingdotgg/t3code/pull/31313
 #   https://github.com/pingdotgg/t3code/pull/33161
@@ -219,6 +227,16 @@ Feature: General settings
         | setting                     |
         | the macOS region format     |
         | LC_TIME on Linux            |
+
+    # Upstream #33078: message times on Android followed the language, not the phone's 24-hour setting.
+    @backlog @mobile
+    Scenario: Message times follow the Android phone's 24-hour setting
+      Given the phone's language is English (US) and its clock is set to 24-hour time
+      And the user's time format is "System default"
+      When the user opens a thread with a message sent at 3:46 in the afternoon
+      Then the message's time reads "15:46"
+      When the user turns the phone's 24-hour setting off and returns to the app
+      Then it reads "3:46 PM" without a restart
 
     @mc
     Scenario Outline: The MC streams replies as the chosen mode says
@@ -535,6 +553,20 @@ Feature: General settings
         | Confirm thread deletion  | on    | deletes   | the user is asked before the history is deleted |
         | Confirm thread deletion  | off   | deletes   | the thread is deleted straight away             |
 
+    # Upstream #35305: closing a terminal always asked first, with no way to turn that off.
+    @backlog @desktop
+    Scenario Outline: The terminal close confirmation can be turned off
+      Given "Terminal close confirmation" is <state>
+      When the user closes <what> from a tab, a button or the shortcut
+      Then <result>
+
+      Examples:
+        | state               | what                | result                                    |
+        | on, as it starts    | a running terminal  | the user is asked first                   |
+        | on, as it starts    | several terminals   | the user is asked once for all of them    |
+        | off                 | a running terminal  | the terminal closes straight away         |
+        | off                 | several terminals   | they close straight away                  |
+
     @desktop
     Scenario Outline: The quit shortcut follows the chosen behaviour
       Given the quit shortcut behaviour is "<mode>"
@@ -637,13 +669,61 @@ Feature: General settings
   # Upstream #33166: adds Russian translation.
   Rule: Language
 
+    # Upstream #37893: adds Swedish.
+    # Upstream #37954: settings headings and pages missing from the translations stayed in English.
     @backlog @desktop
     Scenario: Switching the interface language updates the UI live and persists
       Given the user opens Settings > General > Display
-      Then Language offers System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어 and Русский
+      Then Language offers System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어, Русский and Svenska
       When the user chooses "Español"
       Then the interface switches to Spanish without reloading
       And the chosen language stays selected after reopening the app
+
+    # Upstream #39224: most entries of the app's own menus stayed in English.
+    @backlog @desktop
+    Scenario: The app's menus follow the interface language
+      Given the interface language is "中文（简体）"
+      When the user opens the Edit menu or a text field's right-click menu
+      Then Undo, Cut, Copy, Paste and Select All are shown in Chinese
+      And the keys beside them are unchanged
+
+    # Upstream #37893: choosing a language changed almost nothing; every screen is now translated.
+    @backlog @shared
+    Scenario Outline: Every screen is shown in the chosen language
+      Given the user chose "Español" as the interface language
+      When the user looks at <screen>
+      Then every label, message, tooltip and screen reader name HAL-C2 writes there is in Spanish
+      And counts and times are worded as Spanish words them
+      But what the user, an agent or a provider wrote stays as it was written
+
+      Examples:
+        | screen                          |
+        | a thread and its details        |
+        | the new thread screen           |
+        | the command palette             |
+        | the keybindings in settings     |
+        | the question asked before a thread is deleted |
+
+    # Upstream #38565: an idle numbered terminal went back to its English name after switching threads.
+    @backlog @desktop @mobile @priority-low
+    Scenario: A numbered terminal is named in the interface language
+      Given the interface language is 日本語 and a thread has an idle second terminal
+      When the user switches to another thread and back
+      Then the terminal is named "ターミナル 2"
+      And while a program runs in it, it has the program's name as the program gives it
+
+    # Upstream #38651: the phone labelled links to unavailable threads in English.
+    # Upstream #38649: threads without a project were listed under an English name in every language.
+    @backlog @desktop @mobile @priority-low
+    Scenario Outline: Words HAL-C2 puts in a list or a message follow the chosen language
+      Given the interface is in English and shows <text>
+      When the user switches the interface to "日本語"
+      Then the text reads in Japanese without reopening the app
+
+      Examples:
+        | text                                                       |
+        | the "No project" heading in the thread list                |
+        | a link reading "Thread no longer available" in a message   |
 
   Rule: Resetting rows
 

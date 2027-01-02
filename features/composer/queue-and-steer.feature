@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31283
+#   https://github.com/pingdotgg/t3code/pull/32912
+#   https://github.com/pingdotgg/t3code/pull/37507
+#   https://github.com/pingdotgg/t3code/pull/32224
 #   https://github.com/pingdotgg/t3code/pull/35755
 #   https://github.com/pingdotgg/t3code/pull/23420
 #   https://github.com/pingdotgg/t3code/pull/36578
@@ -323,6 +327,20 @@ Feature: Follow-ups while the agent is working
     Then the MC is asked to change the queued run of "fix typo" to "fix all typos"
     And the composer holds "unrelated draft" again
 
+  # Upstream #37507: Mod+Enter on an edited queued message only saved it, though it steers everywhere else.
+  @backlog @desktop
+  Scenario Outline: Sending an edited queued message the other way steers it at once
+    Given the follow-up behaviour setting is "queue"
+    And the user is editing the queued "fix typo" while a turn runs
+    When the user changes it to "fix all typos" and <sends>
+    Then <outcome>
+
+    Examples:
+      | sends                                     | outcome                                                     |
+      | presses the shortcut for the opposite way | "fix all typos" is saved and steers the running turn        |
+      | Ctrl or Cmd clicks the send control       | "fix all typos" is saved and steers the running turn        |
+      | sends it the usual way                    | "fix all typos" is saved and stays queued                   |
+
   # Upstream #25169: starting or ending an edit let a second save go out while the first was
   # still on its way, and the older one could land last.
   @shared @priority-high
@@ -473,6 +491,20 @@ Feature: Follow-ups while the agent is working
       | a turn is running and the follow-up behaviour is "queue"    | Queue message         |
       | the user is editing a queued message                        | Update queued message |
 
+  # Upstream #32912: commands the composer carries out itself showed the steer or queue sign while a turn ran.
+  @backlog @shared @priority-low
+  Scenario Outline: A command HAL-C2 carries out itself never reads as queueing or steering
+    Given a turn is running
+    When the draft reads "<command>" with nothing attached
+    Then the send control is named as it is with no turn running
+    And it is named for queueing or steering again when the draft reads "fix the bug"
+
+    Examples:
+      | command        |
+      | /usage-limits  |
+      | /feedback slow |
+      | /clear         |
+
   @backlog @desktop
   Scenario: The send control says how to send the other way
     Given the follow-up behaviour setting is "queue"
@@ -556,6 +588,19 @@ Feature: Follow-ups while the agent is working
     Given "a" is queued
     And the provider can neither take a steer nor be stopped for "a"
     Then the user is not offered to send "a" now
+
+  # Upstream #31283: a Send now that was refused did nothing the user could see.
+  @shared @backlog @priority-high
+  Scenario Outline: A Send now that is refused says why
+    Given "a" is queued behind a running turn
+    When the user sends "a" now and the MC refuses because <reason>
+    Then the user is told the queued message could not be sent, and that <reason>
+    And "a" stays in the queue
+
+    Examples:
+      | reason                                     |
+      | the turn is stopping                       |
+      | "/compact" must run as a turn of its own   |
 
   # Upstream #25837: Send now during a compaction is offered even where the provider cannot
   # steer, and skips the compaction.
@@ -857,6 +902,15 @@ Feature: Follow-ups while the agent is working
     Given the user queues a message containing text with inline image references and attached image thumbnails
     When the queued message preview is shown
     Then each inline image label remains visible in the preview text rather than collapsing to blank spaces
+
+  # Upstream #32224: the phone's queue showed mentions and files as raw links.
+  @shared @backlog
+  Scenario: A queued message names its mentions and files instead of showing raw links
+    Given the user queued "Check @MacBook for report.pdf" with a machine mention and an attached file
+    When the user looks at the queue
+    Then the message reads "Check MacBook for report.pdf"
+    And a screen reader hears the same words
+    And editing or sending the message keeps its mention and file linked
 
 
   # Upstream #29570: cancelling or discarding an edit of a queued message left staged uploads and

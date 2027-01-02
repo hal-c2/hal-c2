@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37814
+#   https://github.com/pingdotgg/t3code/pull/39048
+#   https://github.com/pingdotgg/t3code/pull/30593
+#   https://github.com/pingdotgg/t3code/pull/37509
 #   https://github.com/pingdotgg/t3code/pull/23410
 #   https://github.com/pingdotgg/t3code/pull/21606
 #   https://github.com/pingdotgg/t3code/pull/27102
@@ -78,6 +82,14 @@ Feature: Source Control settings
     And the user has since installed and signed in to it
     When the user rescans Git and hosting integrations
     Then GitHub reads "Authenticated"
+
+  # Upstream #37509: GitHub stayed "Not authenticated" after a sign-in in a terminal until the user found the rescan control.
+  @backlog @desktop @mobile
+  Scenario: A sign-in made outside the app shows when the user comes back
+    Given GitHub reads "Not authenticated" in the Source Control settings
+    When the user signs in to the GitHub CLI in a terminal and returns to HAL-C2
+    Then GitHub reads "Authenticated" without the user rescanning
+    And the tools are checked at most once in ten seconds however often the user returns
 
   @desktop @mobile
   Scenario: Nothing detected yet
@@ -261,6 +273,7 @@ Feature: Source Control settings
     Then the hosting tools are listed
     And the rescan control is on that list
 
+  # Upstream #37814: the phone saves a host's token on the host's own page.
   # Bitbucket credentials entered in Settings instead of the server's environment variables.
   # The tokens live in the environment's secret store and never reach a client.
   # Upstream #14103: Bitbucket credentials are saved from Source Control settings
@@ -270,6 +283,28 @@ Feature: Source Control settings
     When the user opens Bitbucket and saves an access token
     Then Bitbucket is configured on the environment without a restart
     And the token is shown as a saved, masked value
+
+  # Upstream #37814: on the phone each hosting tool has a page with its state, its sign-in and its own credential fields.
+  @backlog @mobile
+  Scenario Outline: A hosting tool's page on the phone asks for what that host needs
+    When the user opens <host> in the phone's Source Control settings
+    Then the page says what state <host> is in on that environment
+    And it asks for <fields>, each explained and hidden as it is typed when it is a secret
+
+    Examples:
+      | host      | fields                                                         |
+      | GitHub    | a host and a token, or the app's sign-in where it is offered   |
+      | GitCafe   | a token                                                        |
+      | Bitbucket | an access token, or an email and an API token                  |
+
+  # Upstream #30593: the listed permissions left out reading the workspace, so the reviewer picker
+  # could not load the workspace's members.
+  @backlog @desktop @mobile @priority-low
+  Scenario: The permissions named for a Bitbucket API token cover choosing reviewers
+    Given Bitbucket is not configured on the environment
+    When the user opens Bitbucket to add an API token
+    Then the permissions it names include reading the workspace
+    And a token with just those permissions can list the workspace's members as reviewers
 
   # Upstream #14103: Bitbucket credentials are saved from Source Control settings
   @backlog @desktop @mobile
@@ -416,6 +451,15 @@ Feature: Source Control settings
     Given the MC is signed in to GitHub through the app
     When GitHub rejects the sign-in's refresh token
     Then the MC is signed out of the app and uses the environment token or the GitHub CLI's login
+
+  # Upstream #39048: when GitHub refused the app's own credentials every request tried to refresh again
+  # and quietly used another login, while Settings still said the app was signed in.
+  @backlog @mc @shared
+  Scenario: An app sign-in GitHub will not refresh for the app's own credentials signs out once
+    Given the MC is signed in to GitHub through the app and that sign-in has expired
+    When GitHub refuses to refresh it because of the app's own credentials
+    Then the MC is signed out of the app and does not ask GitHub to refresh it again
+    And Source Control settings offer to sign in to GitHub with the app
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
   @backlog @mc @shared

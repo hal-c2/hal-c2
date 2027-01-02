@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39067
+#   https://github.com/pingdotgg/t3code/pull/38091
 #   https://github.com/pingdotgg/t3code/pull/36863
 #   plugins/observability/plugin.json (settings, permissions, migration, page, node type)
 #   plugins/observability/mc/observability.ex (export, page calls)
@@ -89,6 +91,16 @@ Feature: Observability plugin
       And the observability plugin is on
       When the MC writes log records
       Then the collector receives them with the export headers
+
+    # Upstream #38091: a collector that refused a batch lost a minute of logs or traces without a word
+    # anywhere.
+    @backlog @mc @priority-low
+    Scenario: Telemetry exports that fail are counted
+      Given collectors the logs and metrics endpoints point at
+      And the observability plugin is on
+      When the logs collector answers 503
+      Then the metrics collector receives a count of the failed log exports, naming the signal and 503
+      And an export that succeeds is not counted
 
     # The standard OpenTelemetry switch turns export off without losing the local trace file.
     @mc @priority-low
@@ -218,3 +230,11 @@ Feature: Observability plugin
       When the user tests another URL for logs
       Then the test sends no export headers and follows no redirect
       And the test's own request is not exported as a trace
+
+    # Upstream #39067: a slow test of a mistyped address kept the corrected one from being tested.
+    @backlog @desktop @priority-low
+    Scenario: A corrected endpoint can be tested while the earlier test still runs
+      Given a test of the traces endpoint "http://collector.old:4318" has not been answered yet
+      When the user changes the endpoint to "http://collector.new:4318" and tests it
+      Then the new endpoint is tested at once
+      And the late answer of the earlier test does not replace the new endpoint's result

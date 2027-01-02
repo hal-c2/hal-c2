@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38397
 #   https://github.com/pingdotgg/t3code/pull/36755
 #   https://github.com/pingdotgg/t3code/pull/19336
 #   https://github.com/pingdotgg/t3code/pull/18168
@@ -127,6 +128,15 @@ Feature: Usage limit sources
     Given a hub that is unreachable
     When the MC reads its usage sources
     Then the hub is still listed with the error
+
+  # Upstream #38397: an account vanished from limits each time Claude refused the hub's read, and came back with the next one.
+  @backlog @mc
+  Scenario: A hub account whose limits are refused once keeps its last reading
+    Given the hub "Team hub" reported the limits of the account "claude-ops"
+    When the next read of "claude-ops" is refused with HTTP 429
+    Then limits still show what "claude-ops" last reported
+    But an account that was never read is listed as unreadable
+    And a read refused right after a reset credit was spent does not bring back the limits from before it
 
   @mc
   Scenario: Redeeming a hub account's reset credit twice counts once

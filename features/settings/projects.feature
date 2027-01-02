@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38984
+#   https://github.com/pingdotgg/t3code/pull/38823
 #   https://github.com/pingdotgg/t3code/pull/29917
 #   https://github.com/pingdotgg/t3code/pull/23641
 #   https://github.com/pingdotgg/t3code/pull/26154
@@ -233,6 +235,12 @@ Feature: Projects settings panel
     When the user creates another new project named "Pinball Stats"
     Then its folder is "pinball-stats-2"
 
+  # Upstream #38823: "ŉ" became an apostrophe and an n, which split the word.
+  @mc @backlog @priority-low
+  Scenario: A project name with "ŉ" keeps its word whole in the folder name
+    When the user creates a new project named "Aŉa"
+    Then its folder is "ana", and a new repository for it is suggested as "ana"
+
   # Upstream #14527: start a new project from just a name
   @mc
   Scenario: A new project survives a failed first commit
@@ -341,6 +349,15 @@ Feature: Projects settings panel
       Then "api" is no longer offered in the project pickers
       And its threads, settings and files are kept
       And Settings lists "api" marked "Archived", with "Unarchive" on its page
+
+    # Upstream #38984: a repository open on one machine and archived on another started chats in the archived copy.
+    @backlog
+    Scenario: A repository archived on one machine starts new threads where it is still open
+      Given "shop" is checked out on "laptop" and "server" and listed once in the project pickers
+      And the user archived "shop" on "laptop", the machine new threads prefer
+      When the user starts a new thread in "shop"
+      Then the thread is on "server"
+      And the threads of "shop" on "laptop" can still be opened
 
     @backlog-desktop @backlog-mobile
     Scenario: An archived project with active threads keeps a folder below the open projects

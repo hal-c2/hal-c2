@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39328
 #   https://github.com/pingdotgg/t3code/pull/35928
 #   https://github.com/pingdotgg/t3code/pull/35774
 #   https://github.com/pingdotgg/t3code/pull/31695
@@ -228,6 +229,14 @@ Feature: Device hosts
       Given an SSH device host whose remote machine runs Node 20
       When the user tests that SSH device host
       Then the test fails stating that Node 22.12 or newer is required for agent-device
+
+    # Upstream #39328: testing a host a second time hid the check still running. Dropped: SSH device hosts
+    # are; a remote machine joins the cluster as an MC of its own.
+    @dropped @desktop
+    Scenario: Testing an SSH device host again keeps the running check in view
+      Given a connection check of the SSH device host "Mac mini" is still running
+      When the user tests the connection to "Mac mini" again
+      Then "Mac mini" is shown as being tested until every check of it has finished
 
   Rule: EAS Simulator hosts
 

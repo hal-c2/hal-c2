@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32946
 #   https://github.com/pingdotgg/t3code/pull/36433
 #   https://github.com/pingdotgg/t3code/pull/34942
 #   https://github.com/pingdotgg/t3code/pull/33188
@@ -78,6 +79,16 @@ Feature: Home screen and thread list on a phone
       Given the list shows only "Office Mac"
       When the user removes "Office Mac" from the phone
       Then threads from every paired environment are listed
+
+    # Upstream #32946: an environment switched off in settings was still offered, and choosing it showed an empty list.
+    @backlog @mobile
+    Scenario: A switched-off environment is not offered to narrow the list
+      Given the phone is paired with "Studio" and "Laptop" and the list is narrowed to "Laptop"
+      When the user switches "Laptop" off in the environment settings
+      Then the list shows threads from every environment that is switched on
+      And "Laptop" is not offered to narrow the list
+      When the user switches "Laptop" on again
+      Then "Laptop" is offered again
 
     @backlog @mobile
     Scenario: The same repository on two environments is one project in the list

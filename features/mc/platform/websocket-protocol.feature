@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30832
 #   https://github.com/pingdotgg/t3code/pull/32260
 #   https://github.com/pingdotgg/t3code/pull/26455
 #   https://github.com/pingdotgg/t3code/pull/32288
@@ -420,6 +421,13 @@ Feature: The protocol 3 WebSocket
     When the phone connects to the MC
     Then the two agree to compress what they send
     And a thread list of 1 MB crosses the connection in a fraction of that
+
+  # Upstream #30832: compressing the desktop's connection to its own server doubled the time a snapshot took.
+  @backlog @mc @desktop @priority-low
+  Scenario: The desktop's connection to its own MC is not compressed
+    When the desktop app connects to the MC it started on the same machine
+    Then the two agree not to compress what they send
+    And a client paired with that MC still has its connection compressed, over loopback too
 
   # HAL-C2 has no Swift TestFlight client requiring this compatibility alias.
   # Upstream #26455: Swift TestFlight clients can read settings again.

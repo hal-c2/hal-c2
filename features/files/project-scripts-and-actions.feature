@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39312
+#   https://github.com/pingdotgg/t3code/pull/37833
 #   https://github.com/pingdotgg/t3code/pull/18412
 #   https://github.com/pingdotgg/t3code/pull/31857
 #   https://github.com/pingdotgg/t3code/pull/13903
@@ -179,6 +181,13 @@ Feature: Project actions
       When a thread in "shop" on a worktree settles
       Then no action runs
 
+    # Upstream #37833: a thread deleted right after it settled still had its settle action run.
+    @mc @backlog
+    Scenario: A thread deleted as it settles runs no settle action
+      Given "Teardown" of "shop" runs in the thread's worktree when the thread settles
+      When a thread in "shop" settles and is deleted before "Teardown" has started
+      Then "Teardown" does not run
+
     @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: Only one action of a project runs when a thread settles
       Given "Teardown" of "shop" runs in the thread's worktree when the thread settles
@@ -326,6 +335,20 @@ Feature: Project actions
       When the user imports "Lint"
       Then the form opens filled in with "Lint"
       And the form shows why it could not be imported
+
+    # Upstream #39312: an import that failed late replaced the action the user had begun to write.
+    @backlog @desktop
+    Scenario Outline: An import that fails late leaves the user's newer action alone
+      Given the user imported the action "Shared build" from hal-c2.json and it is still being saved
+      And the user then <did>
+      When the import fails
+      Then the user is told "Shared build" could not be imported
+      And <kept>
+
+      Examples:
+        | did                               | kept                                             |
+        | began a new action "My check"     | the form still holds "My check" and its command  |
+        | opened the form and dismissed it  | the form stays closed                            |
 
     @backlog @desktop @priority-low
     Scenario: An action that was set to wait for setup keeps that when imported

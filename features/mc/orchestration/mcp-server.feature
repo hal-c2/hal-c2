@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31257
+#   https://github.com/pingdotgg/t3code/pull/34634
+#   https://github.com/pingdotgg/t3code/pull/38167
+#   https://github.com/pingdotgg/t3code/pull/38237
+#   https://github.com/pingdotgg/t3code/pull/33069
+#   https://github.com/pingdotgg/t3code/pull/32764
+#   https://github.com/pingdotgg/t3code/pull/36439
+#   https://github.com/pingdotgg/t3code/pull/32542
+#   https://github.com/pingdotgg/t3code/pull/35808
 #   https://github.com/pingdotgg/t3code/pull/35783
 #   https://github.com/pingdotgg/t3code/pull/35809
 #   https://github.com/pingdotgg/t3code/pull/35810
@@ -152,6 +161,7 @@ Feature: The HAL-C2 MCP server agents receive
     When the agent of "caller" sends a ping
     Then it receives an empty result
 
+  # Upstream #36439: a notification the protocol does not define was answered 400, and Antigravity's client then dropped the connection and failed the turn.
   @mc
   Scenario: Notifications get no answer
     When the agent of "caller" sends a notification without an id
@@ -352,6 +362,23 @@ Feature: The HAL-C2 MCP server agents receive
     Given the agent of "caller" runs without the device capability
     When its session starts
     Then its instructions say nothing about devices
+
+  # Upstream #32542: with device support off, a project or server that let agents use devices still
+  # gave them device tools that could only fail, and told Claude and each of its subagents how.
+  @mc @backlog
+  Scenario Outline: Agents get no device tools while device support is off
+    Given device support is off on the MC
+    And agent device access is on for <scope>
+    When a run of "caller" starts
+    Then the agent is offered no device tools
+    And neither its instructions nor its native subagents' say anything about devices
+    When the user turns device support on
+    Then the agent's next session has the device tools
+
+    Examples:
+      | scope              |
+      | the environment    |
+      | the thread's project |
 
   # Upstream #25661: a failed screenshot said only "Device screenshot failed.".
   @mc
@@ -650,11 +677,32 @@ Feature: The HAL-C2 MCP server agents receive
     Then the MC's MCP session for it is ended
     And a session the MC no longer has is not an error
 
+  # Upstream #33069: a close that failed forgot the connection, so it could not be tried again and
+  # its session stayed open.
+  @mc @backlog @priority-low
+  Scenario: Closing an MCP connection over ACP can be tried again when it fails
+    Given an ACP agent has an MCP connection open over the ACP connection
+    When it disconnects and ending the MCP session fails
+    Then the agent is told the disconnect failed
+    And messages sent while the connection was closing were refused
+    When it disconnects again
+    Then the MC's MCP session for it is ended
+    And an agent that never tries again has the session ended with its own
+
   @mc
   Scenario: Ending an ACP session closes all its MCP connections
     Given an ACP agent has several MCP connections open over the ACP connection
     When its session ends
     Then every one of them is closed
+
+  # Upstream #38237: an endpoint that never answered the goodbye held up the end of the session, and with
+  # it a restore of the thread's files.
+  @backlog @mc @priority-low
+  Scenario: An MCP connection that does not answer does not hold up the end of an ACP session
+    Given an ACP agent has three MCP connections open and their endpoint has stopped answering
+    When its session ends or its thread's checkpoint is restored
+    Then the MC gives up on all three within about five seconds
+    And the session ends and the restore goes ahead
 
   @mc
   Scenario: ACP prompts carry HAL-C2's instructions only when they change
@@ -870,6 +918,23 @@ Feature: The HAL-C2 MCP server agents receive
     When the agent repeats the same request
     Then it is given the same file path
 
+  # Upstream #38167: after a context compaction an agent reused an earlier run's request key, and the
+  # request came back cancelled with no card shown.
+  @backlog @mc @shared
+  Scenario: A later run that reuses a request key for a secret gets a card of its own
+    Given an agent asked for a secret with the request key "token" and its card timed out with the run
+    When a later run of the thread asks for a secret with the request key "token"
+    Then a new card asks the user for the value
+    And repeating the request within that run still shows only the one card
+
+  # Upstream #34634: a steer that restarted the turn left the card open for good and the agent waiting on it.
+  @backlog @mc @shared
+  Scenario: A secret card closes when a steer restarts the turn that asked for it
+    Given an agent is waiting on an open secret card
+    When the user steers the thread in a way that restarts the turn
+    Then the card closes as cancelled and can no longer be answered
+    And the restarted turn goes on without waiting for it
+
   # Upstream #24809: a secret saved as a one-use reference cannot be turned into a file.
   @backlog @mc
   Scenario: A secret asked for as a reference cannot be turned into a file
@@ -944,6 +1009,15 @@ Feature: The HAL-C2 MCP server agents receive
     Then it is sent through a sign-in where the user approves access with a pairing code or as an administrator
     And the user chooses how much access it gets, from read only to full access
     And the agent can then use the tools that access allows
+
+  # Upstream #32764: an agent signed in from outside a thread was offered tools that could only refuse it.
+  @backlog @mc
+  Scenario: An agent outside HAL-C2 is offered only the tools it can use
+    Given an agent outside HAL-C2 has access to the MC's MCP address and works in no thread
+    When it asks for the list of tools
+    Then tools that act for the calling thread, such as asking the user for a secret or delegating a task, are not in the list
+    And calling one of them by name is answered as a tool that does not exist
+    And an agent in a thread is still offered them
 
   # Upstream #32186: the sign-in started on read only; it now starts on Auto, or on a managed policy's highest allowed mode.
   @backlog @mc
@@ -1053,6 +1127,36 @@ Feature: The HAL-C2 MCP server agents receive
     Then the text starts hidden
     And the user can reveal and hide it again without losing the text
 
+  # Upstream #31257: the desktop's card had no way to see what was typed.
+  @backlog @desktop @tui
+  Scenario: A secret typed on the computer can be checked before saving
+    When the user types a secret requested by the agent
+    Then the text starts hidden
+    And the user can show and hide it again without losing the text or their place in it
+
+  # Upstream #31257: a login took two cards, or the agent asked for the email in the chat.
+  # The passing scenarios describe cards that take one value.
+  @backlog @mc @shared
+  Scenario: One secret card asks for several values
+    Given an agent asks for an "Email", which is not secret, and a "Password" on one card
+    When the user fills in both and saves
+    Then the email was shown as it was typed and the password hidden
+    And the agent gets one private file for each value, and never the values
+    And the card keeps what was typed when saving fails
+
+  # Upstream #31257: an answer covers exactly the values that were asked for.
+  @backlog @mc
+  Scenario Outline: A card of several values is not answered in part
+    Given an agent asks for an email and a password on one card
+    When <answer>
+    Then the card stays open and no file is left behind
+
+    Examples:
+      | answer                                            |
+      | a client answers with one value                   |
+      | a client answers with a secret provider reference |
+      | the second of the two values cannot be stored     |
+
   # Upstream #37031: MCP tools no longer advertise non-string enums that Gemini rejects.
   @mc
   Scenario: MCP tools omit enumerations containing non-string values
@@ -1093,6 +1197,15 @@ Feature: The HAL-C2 MCP server agents receive
     Given an MCP client sends a string instead of a list of redirect addresses
     When the MC processes registration
     Then it returns HTTP 400 with "invalid_client_metadata" and a description of the mistake
+
+  # Upstream #35808: an MCP sign-in for a resource address ending in a bare "#" was accepted.
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc
+  Scenario: An MCP sign-in for a resource address with an empty fragment is refused
+    Given an MCP client asks to sign in for the MC's MCP address followed by "#"
+    When the MC processes the request
+    Then it is refused with "invalid_target"
 
   # Upstream #28683: clients speaking only MCP 2026-07-28 opened with server/discover and received HTTP 400.
   @mc

@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37892
+#   https://github.com/pingdotgg/t3code/pull/39522
+#   https://github.com/pingdotgg/t3code/pull/39480
+#   https://github.com/pingdotgg/t3code/pull/32363
+#   https://github.com/pingdotgg/t3code/pull/35916
 #   https://github.com/pingdotgg/t3code/pull/28277
 #   https://github.com/pingdotgg/t3code/pull/35209
 #   https://github.com/pingdotgg/t3code/pull/36929
@@ -141,6 +146,19 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | two logins for "git.example.com", neither the default            | an https address on "git.example.com"       | the user is told to choose a default login      |
       | logins for two servers                                           | an https address on a third server          | the user is told no matching login was found    |
       | a login for "git.example.com/forgejo"                            | an address on "git.example.com/other"       | the user is told no matching login was found    |
+
+  # Upstream #35916: a login for the root of a host hid the login for an instance mounted below it,
+  # so the repository had "No matching Forgejo login".
+  @mc @backlog
+  Scenario Outline: The Forgejo login mounted deepest on the remote's path is used
+    Given the Forgejo CLIs hold a login for "forge.example" and one for "forge.example/gitea"
+    When the MC reads a Forgejo repository whose remote is "<remote>"
+    Then the login for "<login>" is used
+
+    Examples:
+      | remote                                     | login               |
+      | https://forge.example/gitea/acme/app.git   | forge.example/gitea |
+      | https://forge.example/acme/app.git         | forge.example       |
 
   # Legacy: apps/server/src/sourceControl/ForgejoCli.ts (listLogins, publicLogins)
   @mc @priority-high
@@ -310,6 +328,34 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | evil.com?.ghe.com/o/n     |
       | user@evil.com.ghe.com/o/n |
 
+  # Upstream #39480: gh hands the enterprise token to any host it is asked about but github.com.
+  @backlog @mc @priority-high
+  Scenario Outline: The GitHub Enterprise token is sent only to the host it is for
+    Given "GH_HOST" is "github.acme.com" and "<variable>" is set for the MC
+    When a client looks up a repository on "github.other.com"
+    Then no request to "github.other.com" carries that token
+    And a host the user signed in to with the GitHub CLI still gets its own token
+
+    Examples:
+      | variable                |
+      | GH_ENTERPRISE_TOKEN     |
+      | GITHUB_ENTERPRISE_TOKEN |
+
+  # Upstream #39522: glab before 1.131 sends the token in its environment to whatever host a command
+  # names.
+  @backlog @mc @priority-high
+  Scenario Outline: The GitLab token is sent only to GitLab's default host
+    Given "<variable>" is set for the MC and "GITLAB_HOST" is not
+    When a client looks up a repository on "gitlab.other.com", or a link to one is previewed
+    Then no request to "gitlab.other.com" carries that token
+    And a host the user signed in to with the GitLab CLI still gets its own token
+
+    Examples:
+      | variable            |
+      | GITLAB_TOKEN        |
+      | GITLAB_ACCESS_TOKEN |
+      | OAUTH_TOKEN         |
+
   # hal-c2#3894: the lookup sent GH_ENTERPRISE_TOKEN or GITLAB_TOKEN to whichever server it named.
   @mc @priority-high
   Scenario Outline: A repository lookup on another server is not given the environment's token
@@ -365,6 +411,32 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | ssh://git@github.com-work/acme/app.git          | GitHub                   |
       | git@github.com-evil.example:acme/app.git        | github.com-evil.example  |
       | https://github.com-work/acme/app.git            | github.com-work          |
+
+  # Upstream #37892: a remote on Bitbucket Cloud's own SSH hosts was called self-hosted.
+  @mc @backlog
+  Scenario Outline: A remote on Bitbucket's SSH hosts is a Bitbucket repository
+    Given the checkout's only remote is "<remote>"
+    When the user asks which host the checkout is on
+    Then the host is reported as "Bitbucket"
+    And its pull requests are those of "https://bitbucket.org/acme/app"
+
+    Examples:
+      | remote                                             |
+      | git@ssh.bitbucket.org:acme/app.git                 |
+      | ssh://git@altssh.bitbucket.org:443/acme/app.git    |
+
+  # Upstream #32363: a GitCafe remote over SSH with no user in its address was recognised as
+  # GitCafe, but every action on it failed with no repository found.
+  @mc @backlog @priority-low
+  Scenario Outline: A GitCafe remote that names no SSH user is read
+    Given the checkout's only remote is "<remote>"
+    When the user opens its pull requests
+    Then the pull requests of "team/project" on git.cafe are read
+
+    Examples:
+      | remote                                |
+      | ssh://git.cafe/team/project.git       |
+      | ssh://git.cafe:2222/team/project.git  |
 
   # Upstream #15395: a self-hosted GitLab without "gitlab" in its name stayed unknown, so linking a bare merge request number asked for a full URL.
   # Legacy: apps/server/src/sourceControl/SourceControlProviderDiscovery.ts (refineUnknownRemote), gitLabAuthStatus.ts

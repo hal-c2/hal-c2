@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38775
+#   https://github.com/pingdotgg/t3code/pull/38853
+#   https://github.com/pingdotgg/t3code/pull/32620
 #   https://github.com/pingdotgg/t3code/pull/18817
 #   https://github.com/pingdotgg/t3code/pull/18780
 #   https://github.com/pingdotgg/t3code/pull/19564
@@ -212,6 +215,15 @@ Feature: When source control goes wrong
     When the MC reads pull request 42
     Then the account is confirmed another way and the pull request is read
 
+  # Upstream #38775: a busy machine made the user check a GitHub sign-in that was fine.
+  @mc @shared @backlog @priority-low
+  Scenario: A GitHub CLI too slow to hand over its sign-in is not called signed out
+    Given the GitHub CLI takes longer than 10 seconds to hand over its sign-in
+    When the MC reads pull request 42
+    Then the failure says the GitHub CLI did not answer within 10 seconds and to try again
+    And it does not tell the user to check the sign-in
+    And the next read asks the GitHub CLI again
+
   # Upstream #18817: GitLab activity reads hid an expired sign-in or a rate limit as no activity.
   @mc @priority-low
   Scenario Outline: A GitLab activity read that fails for a reason the user can act on says so
@@ -228,6 +240,15 @@ Feature: When source control goes wrong
     Examples: Waiting out GitLab's backoff
       | failure                          | outcome                                            |
       | a rate limit                     | GitLab is asked again only after its backoff       |
+
+  # Upstream #32620: when GitHub limited only the read of review threads, they vanished with no
+  # reason given and the short answer was remembered as complete.
+  @mc @shared @backlog
+  Scenario: GitHub's rate limit on review threads is said instead of hiding them
+    Given GitHub answers the comments of pull request 42 but refuses its review threads for a rate limit
+    When the user opens the conversation of pull request 42
+    Then the user is told GitHub's rate limit was reached and can try again
+    And the answer without review threads is not kept as the pull request's conversation
 
   @tui
   Scenario: The terminal client reports a failed git action
@@ -266,6 +287,14 @@ Feature: When source control goes wrong
       | "ssh: connect to host port 22: Connection refused"  | Git could not reach the remote. Check the server's network connection and remote host, then retry.        |
       | "remote: Repository not found."                     | Git could not access the remote repository. Check the remote URL and repository permissions on the server. |
       | "fatal: cannot lock ref"                            | Git could not update a local reference. Another Git operation or a stale lock may be blocking the fetch; check the repository on the server, then retry. |
+
+  # Upstream #38853: a stray ref file in the checkout failed every fetch with only "git fetch failed".
+  @mc @backlog
+  Scenario: A fetch stopped by a damaged local ref says so
+    Given the checkout of "shop" holds a stray file among its remote refs, which git calls a bad object
+    When the MC fetches the remote of "shop"
+    Then the failure says a broken local ref was found and to check the repository for a damaged or stray ref
+    And it does not blame the network or the sign-in
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (STATUS_UPSTREAM_REFRESH_ENV, fetchRemote)
   @mc @priority-high

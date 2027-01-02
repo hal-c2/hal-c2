@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29520
+#   https://github.com/pingdotgg/t3code/pull/38789
+#   https://github.com/pingdotgg/t3code/pull/30503
 #   https://github.com/pingdotgg/t3code/pull/35255
 #   https://github.com/pingdotgg/t3code/pull/26904
 #   https://github.com/pingdotgg/t3code/pull/24202
@@ -133,6 +136,19 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the sidebar stops at its minimum width
       When the window becomes narrower than the sidebar allows
       Then the sidebar shrinks to fit
+
+    # Upstream #29520: a window that started narrow kept the sidebar narrow after it was widened.
+    @desktop @backlog @priority-low
+    Scenario Outline: A sidebar shrunk by a narrow start gets its own width back
+      Given the user <earlier>
+      And the app starts in a window too narrow for that width
+      When the user makes the window wide
+      Then the sidebar is <width> wide
+
+      Examples:
+        | earlier                                 | width                  |
+        | made the sidebar 350 wide               | 350                    |
+        | never changed the sidebar's width       | its default width      |
 
     # The web's off-canvas sidebar (AppSidebarLayout.tsx), kept as a rail of icons beside the
     # thread whose expand button is the way back to the full list: opening it over the thread is
@@ -272,6 +288,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the whole title is shown
       And a shortened project name shows whole on hover too
 
+    # Upstream #30503: the project's name is whole whenever the header has room for it, not capped at a fixed width.
     # The header gives up what the git action and the panel toggles need, in
     # one order: the project segment of the breadcrumb, whole; then the
     # labels; then the run and open pills, which fold into one menu (the
@@ -696,6 +713,15 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user hovers over it
       Then it shows when the window resets and how fast it is being used
       And the time to the reset is updated once a minute
+
+    # Upstream #38789: the pace was only in the tooltip, and choosing the row did nothing.
+    @backlog @desktop @priority-low
+    Scenario: A usage row in the thread details marks the even pace and leads to the usage page
+      Given the thread details show the "Weekly" usage row, with half of the week left
+      When the user looks at it
+      Then its bar marks where even use of the window would be by now, at half
+      When the user chooses the row
+      Then the usage page opens
 
     # Upstream #27892: the Context row counted down under the Usage toggle; it now has its own
     # toggle, fills as context is used and shows tokens against the limit.

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38852
 #   https://github.com/pingdotgg/t3code/pull/31661
 #   https://github.com/pingdotgg/t3code/pull/17340
 #   https://github.com/pingdotgg/t3code/pull/20035
@@ -421,6 +422,16 @@ Feature: Projects on an MC
     Given a project repository has a Git remote URL whose path contains a space
     When the MC resolves the project's repository identity
     Then it parses the remote URL and resolves the project's repository identity instead of leaving it blank
+
+  # Upstream #38852: a checkout cloned through an SSH alias was listed apart from the others of its
+  # repository.
+  @mc @backlog
+  Scenario: A checkout cloned through an SSH alias is recognised as its real repository
+    Given the user's SSH config gives "github.com-work" the host name "github.com"
+    And project "p1" has the remote "git@github.com-work:acme/shop.git"
+    When the MC resolves the project's repository identity
+    Then project "p1" is a checkout of "github.com/acme/shop"
+    And its remote address is still shown as written
 
     # Upstream #21574: repository identity also resolves gh-resolved OWNER/REPO marks to the
     # matching fetch remote on that host, keeping upstream/origin/alphabetical fallback when

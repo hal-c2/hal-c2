@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34588
+#   https://github.com/pingdotgg/t3code/pull/37198
 #   https://github.com/pingdotgg/t3code/pull/34081
 #   https://github.com/pingdotgg/t3code/pull/29612
 #   https://github.com/pingdotgg/t3code/pull/15825
@@ -316,6 +318,16 @@ Feature: Customising keybindings
       When the user presses that key with the right panel closed and then again once the right panel is open
       Then the first press opens the right panel and the second press opens a new tab in it
 
+    # Upstream #37198: Enter did not send while the right panel was open when Enter was also bound for when it is closed.
+    @backlog @desktop
+    Scenario: Enter sends while a shortcut bound to Enter does not apply
+      Given Enter sends messages
+      And "commandPalette.toggle" is bound to enter when "!rightPanelOpen"
+      And the right panel is open and the composer holds "Review the change"
+      When the user presses Enter in the composer
+      Then "Review the change" is sent
+      And the command palette stays closed
+
     # Upstream #29612: the sidebar.toggle shortcut handler omitted terminalFocus, previewFocus,
     # terminalOpen and previewOpen, so a custom binding like when "!terminalFocus" still intercepted
     # Ctrl+B inside a terminal.
@@ -332,3 +344,16 @@ Feature: Customising keybindings
         | !terminalFocus  | the composer has focus    | runs         |
         | previewFocus    | the preview has focus     | runs         |
         | previewOpen     | the preview is closed     | does not run |
+
+    # Upstream #34588: the default key for the sidebar kept tmux's own Ctrl+B from a focused terminal.
+    @backlog @desktop
+    Scenario Outline: The default sidebar key leaves Ctrl+B to a focused terminal
+      Given the user has not changed the key for the sidebar and a terminal has focus
+      When the user presses <key> on <platform>
+      Then <outcome>
+
+      Examples:
+        | key    | platform | outcome                                         |
+        | ctrl+b | Linux    | the shell receives Ctrl+B and the sidebar stays |
+        | ctrl+b | Windows  | the shell receives Ctrl+B and the sidebar stays |
+        | cmd+b  | macOS    | the sidebar is toggled                          |

@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32796
+#   https://github.com/pingdotgg/t3code/pull/37041
+#   https://github.com/pingdotgg/t3code/pull/38543
+#   https://github.com/pingdotgg/t3code/pull/26566
+#   https://github.com/pingdotgg/t3code/pull/37455
 #   https://github.com/pingdotgg/t3code/pull/35919
 #   https://github.com/pingdotgg/t3code/pull/35780
 #   https://github.com/pingdotgg/t3code/pull/35770
@@ -144,6 +149,15 @@ Feature: Repository status and working tree changes
     When status is read for "shop" on "fix-tax"
     Then its changes and the commits it is ahead are counted against "upstream/main"
     And commits only "upstream/main" has are not shown as the branch's changes
+
+  # Upstream #38543: a branch started from a local "main" that follows "upstream/main" was compared with the fork's "origin/main".
+  @backlog @mc @shared
+  Scenario: A branch started from a local base is compared with the remote that base follows
+    Given the branch "fix-tax" has no upstream and is set to merge into the local "main"
+    And "main" tracks "upstream/main", which is three commits ahead of the fork's "origin/main"
+    When the user looks at the changes of "fix-tax"
+    Then they are compared with "upstream/main"
+    And only the branch's own files are listed
 
   # Delivered natively (WorkspaceController follows the checkout's vcs status); no desktop test yet.
   @mc @desktop @tui
@@ -435,6 +449,16 @@ Feature: Repository status and working tree changes
     And the review compares "release" with the default branch
     And the pull request of "release" is still found
 
+  # Upstream #37041: a repository added while it was still being cloned reported its branch as
+  # "(unknown)", and a worktree could then not be made from it.
+  @mc @backlog
+  Scenario: A repository that has not checked anything out yet has no branch
+    Given "shop" is still being cloned from a terminal and has not checked out a branch
+    When status is read for "shop"
+    Then the status names no branch
+    When the clone has checked out "main"
+    Then the next status names the branch "main"
+
   # Upstream #25207: status of a repository with thousands of long changed paths failed on an output cap.
   @mc
   Scenario: Status of a repository with thousands of changed files is complete
@@ -544,6 +568,15 @@ Feature: Repository status and working tree changes
     And an open pull request on the host comes from a "patch-1" branch of someone else's fork
     When status is read for "shop" on "patch-1"
     Then the status carries no pull request
+
+  # Upstream #32796: a branch with a common name lost its own pull request behind a hundred newer
+  # ones from other forks.
+  @mc @backlog
+  Scenario: A branch's own pull request is found past a hundred newer ones of the same branch name
+    Given "patch-1" of the user's fork has an open pull request
+    And more than 100 newer pull requests come from "patch-1" branches of other forks
+    When status is read for "shop" on "patch-1"
+    Then the status carries the user's own pull request
 
   @mc
   Scenario: A branch pushed to the user's fork without an upstream finds its pull request
@@ -827,6 +860,14 @@ Feature: Repository status and working tree changes
     Then the Changes totals read +1 -0, as the panel does
     When the user picks the branch's own head as the base
     Then the Changes totals read +0 -0
+
+  # Upstream #26566: the Changes totals gained the split by kind of file that pull requests have.
+  @backlog @desktop
+  Scenario: The Changes totals are split by the kind of file
+    Given the branch has commits and uncommitted edits in source files, tests and a lockfile
+    When the user points at the Changes totals or focuses them from the keyboard
+    Then the lines are split into Code, Tests and Generated, adding up to the totals
+    And the split follows when the changes do, without asking the host
   # Upstream #34460: a folder whose untracked files failed to list once failed the same way on
   # every status refresh, each time walking the whole tree.
   @mc @priority-low
@@ -835,6 +876,15 @@ Feature: Repository status and working tree changes
     When the MC refreshes the status of "shop" again
     Then it does not list the untracked files again for a while
     And the branch totals are still shown for tracked changes
+
+  # Upstream #37455: branch totals that took too long to work out were tried again on every refresh, 30 seconds each time.
+  @backlog @mc @priority-low
+  Scenario: Branch totals that took too long are not worked out again at every refresh
+    Given working out the branch totals of "shop" ran out of time
+    When the MC refreshes the status of "shop" again a few seconds later
+    Then it reports the status without trying the branch totals again
+    And it waits longer after each further failure, up to half an hour
+    But it tries at once when the branch or its base moves to another commit
 
   # Upstream #33423: git 2.56 words a worktree whose .git points at a missing folder differently,
   # and such a folder read as a git failure.

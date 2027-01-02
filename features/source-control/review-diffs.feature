@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38308
+#   https://github.com/pingdotgg/t3code/pull/37835
 #   https://github.com/pingdotgg/t3code/pull/35929
 #   https://github.com/pingdotgg/t3code/pull/36302
 #   https://github.com/pingdotgg/t3code/pull/35304
@@ -200,6 +202,19 @@ Feature: Reviewing working tree and branch changes
       | src/old.ts  | deleted                 | only the old contents are shown               |
       | src/pay.ts  | renamed without changes | the contents are shown once under both names  |
       | src/fee.ts  | renamed and changed     | the old and new contents are shown            |
+
+  # Upstream #37835: spaces at the ends of a file's name were cut off when its full contents were asked for.
+  @mc @shared @backlog @priority-low
+  Scenario Outline: A file whose name <how> a space can be expanded
+    Given "<file>" changed in <review>
+    When the user expands "<file>"
+    Then the old and new contents of exactly that file are shown
+
+    Examples:
+      | how         | file           | review               |
+      | begins with | " leading.txt" | the working tree     |
+      | ends with   | "trailing.txt "| the working tree     |
+      | ends with   | "trailing.txt "| a pull request       |
 
   @mc
   Scenario: A binary file cannot be expanded
@@ -539,6 +554,15 @@ Feature: Reviewing working tree and branch changes
     When untracked files are added above it and the other files' patches arrive
     Then "src/cart.ts" stays where the user scrolled
     And a refresh that fails keeps the content the user was reading
+
+  # Upstream #38308: git was asked for the smallest possible diff, which took 13 to 20 seconds on large reordered files.
+  # The MC asks git for the same thing today (apps/server-ex/lib/hal_c2/review.ex, "--minimal").
+  @backlog @mc @shared
+  Scenario: A branch that reorders large generated files is reviewed without a long wait
+    Given the branch shuffled the lines of six generated files of 6 MB each and changed 3,000 small files
+    When the user reviews the branch changes
+    Then the changed files are listed with their totals within 5 seconds
+    And refreshing the diff does not warn that requests are slow
 
   @desktop
   Scenario: A file's changes that the checkout no longer has say the diff is gone

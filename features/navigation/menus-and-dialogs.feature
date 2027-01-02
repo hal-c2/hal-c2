@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39138
+#   https://github.com/pingdotgg/t3code/pull/38225
 #   https://github.com/pingdotgg/t3code/pull/27157
 #   https://github.com/pingdotgg/t3code/pull/20841
 #   https://github.com/pingdotgg/t3code/pull/18565
@@ -98,6 +100,15 @@ Feature: Menus, pickers and confirmations
       When the window closes before the user answers
       Then the action is declined and never done
 
+    # Upstream #39138: on Android an alert shown over a confirmation left its action stuck until the screen was reopened.
+    @backlog @mobile @priority-low
+    Scenario: A confirmation an alert replaced counts as declined and can be asked again
+      Given the phone asks the user to confirm removing the project "shop"
+      When an alert about a sign-in takes the confirmation's place
+      Then "shop" is not removed
+      When the user dismisses the alert and chooses to remove "shop" again
+      Then the confirmation is shown again
+
     # Upstream #18187: update and install confirmations focused Cancel under an emphasized
     # primary action, so Enter cancelled.
     @backlog @desktop @priority-low
@@ -166,6 +177,14 @@ Feature: Menus, pickers and confirmations
       Given the window is short and the "Transcribe with" list opens up to the window's top edge
       When the user clicks "Off", which lies over the title bar
       Then "Off" is chosen and the list closes
+
+    # Upstream #38225: the part of the dictation controls over the title bar moved the window instead.
+    @backlog @desktop @priority-low
+    Scenario: Dictation controls over the title bar take their clicks
+      Given dictation failed in another thread and its controls float partly over the window's title bar
+      When the user clicks the top edge of "Record again"
+      Then recording starts again
+      And the window does not move
 
     # Upstream #36250: clicking on the desktop window header drag strip outside an open popover
     # or menu did not dismiss the overlay.

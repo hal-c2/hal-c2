@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39548
+#   https://github.com/pingdotgg/t3code/pull/39527
+#   https://github.com/pingdotgg/t3code/pull/37257
+#   https://github.com/pingdotgg/t3code/pull/38575
+#   https://github.com/pingdotgg/t3code/pull/33403
+#   https://github.com/pingdotgg/t3code/pull/31687
+#   https://github.com/pingdotgg/t3code/pull/37478
 #   https://github.com/pingdotgg/t3code/pull/36608
 #   https://github.com/pingdotgg/t3code/pull/36604
 #   https://github.com/pingdotgg/t3code/pull/36242
@@ -140,6 +147,14 @@ Feature: Importing history from agents already used on this machine
     Then the provider resumes the original Claude session on that first send
     And the thread shows no "already in use" failure
 
+  # Upstream #38575: the first message to an imported session resumed it and also handed over its whole history again.
+  @backlog @mc @priority-high
+  Scenario: The first message to an imported session does not repeat its history
+    Given a session in which the user said "Remember the code word PELICAN" was imported as a thread
+    When the user sends the first follow-up in that thread
+    Then the agent resumes the original session and is given only the new message
+    But if the original session is gone, a new one is given the imported history once
+
   @mc
   Scenario: Sessions older than 30 days are not imported
     Given project "demo" has one session from 40 days ago
@@ -204,6 +219,13 @@ Feature: Importing history from agents already used on this machine
       | has no title and a multi-line first prompt | the first line of the prompt, up to 100 characters |
       | has no title and a blank first prompt      | the first line of the next prompt          |
 
+  # Upstream #39548: a title cut at 100 characters could end in half an emoji.
+  @backlog @mc @priority-low
+  Scenario: An imported title is cut before an emoji, not through it
+    Given a session with no title whose first prompt has an emoji across the 100 character limit
+    When it is imported
+    Then its thread title ends before the emoji
+
   # Upstream #12292: imports ignored a user's rename; an empty rename restores the fallback.
   @mc @plugin-claude
   Scenario: An imported Claude session keeps the title the user gave it
@@ -222,6 +244,36 @@ Feature: Importing history from agents already used on this machine
     Given a Claude session has side-chain, meta and compaction summary records
     When it is imported
     Then those records are not messages of the thread
+
+  # Upstream #33403: Claude Code records its own screen as user turns, and imports showed that markup as messages.
+  @backlog @mc @plugin-claude
+  Scenario Outline: An imported Claude conversation shows what the user typed, not Claude Code's markup
+    Given a Claude session records <recorded>
+    When it is imported
+    Then its thread <shows>
+
+    Examples:
+      | recorded                                        | shows                                     |
+      | the command "/review" given "the login flow"    | has the message "/review the login flow"  |
+      | the shell command "npm test" the user ran       | has the message "!npm test"               |
+      | what a local command or a shell command printed | does not show it                          |
+      | a notice that a background task ended           | does not show it                          |
+      | a marker that the user interrupted the request  | does not show it                          |
+
+  # Upstream #33403: threads opened with a command or a skill were titled after its markup.
+  @backlog @mc @plugin-claude
+  Scenario Outline: An imported Claude thread is never titled after Claude Code's markup
+    Given a Claude session that <begins>
+    When its project is imported
+    Then <outcome>
+
+    Examples:
+      | begins                                                         | outcome                                           |
+      | starts with a skill given "Plan the link shortener"            | the thread's title is "Plan the link shortener"   |
+      | starts with a bare "/clear" and goes on with "Fix the cart"    | the thread's title is "Fix the cart"              |
+      | was saved with a command's markup as its title                 | the title comes from what the user asked          |
+      | holds only a bare "/clear"                                     | no thread is made for it                          |
+      | holds only a bare "/review" that Claude answered               | the thread's title is "/review"                   |
 
   @mc @plugin-codex
   Scenario: Codex prompts are imported as the user typed them
@@ -262,6 +314,15 @@ Feature: Importing history from agents already used on this machine
       | has no session id              |
       | has no user prompt             |
       | has a malformed Claude session id |
+
+  # Upstream #39527: sessions whose only reply was Claude Code's own sign-in error filled the list.
+  @backlog @mc @plugin-claude
+  Scenario: A Claude session answered only by Claude Code's own error is not imported
+    Given a Claude session whose only reply is "Invalid API key · Please run /login", written by Claude Code itself
+    And another that got a real reply before the same error
+    When their project is imported
+    Then the first session is counted as skipped
+    And the second becomes a thread
 
   @mc
   Scenario: Importing into an unknown project fails
@@ -337,6 +398,14 @@ Feature: Importing history from agents already used on this machine
       | holds more than 32 MiB of messages after filtering     |
       | has more than 100,000 records                          |
 
+  # Upstream #31687: a long session was skipped because its bookkeeping lines counted against the record limit.
+  @mc @backlog
+  Scenario: A long session made mostly of bookkeeping lines is imported
+    Given a session's transcript has 117,000 lines, of which four are messages and the rest the agent's own bookkeeping
+    When a client imports the agent sessions of "demo"
+    Then the session is imported with its four messages
+    And only lines the import keeps count toward the limit of 100,000
+
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (importReadLock)
   @mc @priority-low
   Scenario: Imports from several clients read one transcript at a time
@@ -352,6 +421,14 @@ Feature: Importing history from agents already used on this machine
     Then the scan reads only a bounded amount of each source, newest first
     And a transcript whose folder was not found is not offered
     And the result says it was truncated
+
+  # Upstream #37478: empty Claude homes used up the scan's budget, and a large home's folders were read in no order.
+  @backlog @mc @priority-low
+  Scenario: Recent Claude sessions are found in a large home beside small ones
+    Given one Claude home holds more project folders than its share of the scan, and two other Claude homes are empty
+    When a client scans for agent sessions
+    Then the large home is read with what the empty homes left unused
+    And its most recently used folders are read first, so only its oldest sessions can be missed
 
   # Review of #2394: one header read that crashed or hung stopped the whole scan.
   @mc @priority-low
@@ -736,3 +813,11 @@ Feature: Importing history from agents already used on this machine
     Given a Codex desktop session begins with an injected page-context record before the user's real prompt
     When the MC derives a title while importing that session
     Then it skips the injected page-context preamble and derives the title from the user's actual prompt
+
+  # Upstream #37257: imported Claude sessions whose first message was a wake notice were all titled with the notice's markup.
+  @backlog @mc @plugin-claude @priority-low
+  Scenario: An imported Claude session that began with a wake notice is titled from the prompt inside it
+    Given a Claude session has no title and its first message is a "<wake>" block around "Fix the flaky login test"
+    When it is imported
+    Then its thread is titled "Fix the flaky login test"
+    And the message itself is imported unchanged

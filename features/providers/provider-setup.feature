@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39434
+#   https://github.com/pingdotgg/t3code/pull/39427
+#   https://github.com/pingdotgg/t3code/pull/37896
+#   https://github.com/pingdotgg/t3code/pull/38849
 #   https://github.com/pingdotgg/t3code/pull/36392
 #   https://github.com/pingdotgg/t3code/pull/36917
 #   https://github.com/pingdotgg/t3code/pull/21524
@@ -572,6 +576,36 @@ Feature: Provider setup, updates and sign-in
       | unsupported         | Unsupported version   |
       | known to be broken  | Known broken version  |
 
+  # Upstream #39427: only Codex and Antigravity refused a version marked broken; for the others it was a banner.
+  @backlog
+  Scenario Outline: No provider starts a session on a version known to be broken
+    Given the installed <provider> is a version marked broken for this HAL-C2 release
+    When the user sends a message on <provider>
+    Then the turn fails naming the version and the range to update to, and no session is started
+    When the user updates <provider> to a supported version and sends the message again
+    Then the turn runs without waiting for the next scheduled check
+
+    Examples:
+      | provider |
+      | Claude   |
+      | Cursor   |
+      | Grok     |
+      | OpenCode |
+      | Pi       |
+
+  # Upstream #39434: OpenCode and Pi compared against a minimum of their own that disagreed with the policy.
+  @backlog
+  Scenario Outline: The oldest version of a provider that may run comes from the compatibility policy alone
+    Given a newer compatibility policy marks the installed <provider> as broken
+    When the MC checks <provider>, starts a session on it and has it write a title
+    Then all three refuse it with the same message, naming the range that policy recommends
+    And a prerelease or build of a version is judged as that version
+
+    Examples:
+      | provider |
+      | OpenCode |
+      | Pi       |
+
   Scenario: No update is offered when the latest release is itself incompatible
     Given Codex is behind the latest release
     And that latest release is known to be broken with this HAL-C2 release
@@ -623,6 +657,22 @@ Feature: Provider setup, updates and sign-in
     Then the provider shows that it is not installed
     When the user installs it again
     Then the provider is installed
+
+  # Upstream #37896: a runtime that did not start in time was reported as a disk problem or as one to reinstall.
+  @plugin-antigravity @plugin-codex @shared @backlog @priority-low
+  Scenario Outline: A managed runtime that does not start in time says so
+    Given <provider> is <step>
+    When the runtime has not answered its check after 90 seconds
+    Then the user is told that verifying <provider>'s runtime timed out, and to look in the environment's logs
+    And the user is not told to check disk space or to reinstall
+    And the runtime that worked before stays in use
+
+    Examples:
+      | provider    | step                                   |
+      | Antigravity | being installed                        |
+      | Antigravity | being switched to a stored release     |
+      | Codex       | being updated                          |
+      | Codex       | having its installed runtime checked   |
 
   @backlog @mobile
   Scenario: The mobile app lists providers that can sign in from HAL-C2
@@ -708,6 +758,14 @@ Feature: Provider setup, updates and sign-in
     Given the user started a provider update
     When the client that asked for it disconnects before it finishes
     Then the update ends as failed with "Update stopped before it finished."
+
+  # Upstream #38849: two servers updated one CLI at the same moment, and one found it missing.
+  @mc @backlog
+  Scenario: Two MCs on one machine do not update the same provider CLI at once
+    Given two MCs on one machine run the same Grok CLI, which has an update
+    When a client updates Grok on both MCs within a second
+    Then the second update waits until the first has finished
+    And both end well, the second reporting that Grok is already up to date
   # Upstream #34485: applying provider settings returned a cached failed sign-in snapshot when the provider's own fields were unchanged.
   @mc
   Scenario: Applying settings rechecks a provider whose previous sign-in failed

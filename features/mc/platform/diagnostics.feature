@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31761
+#   https://github.com/pingdotgg/t3code/pull/39464
 #   https://github.com/pingdotgg/t3code/pull/33782
 #   https://github.com/pingdotgg/t3code/pull/29641
 #   https://github.com/pingdotgg/t3code/pull/34488
@@ -493,6 +495,21 @@ Feature: MC diagnostics
       | an attachment upload URL |
       | a webhook URL            |
 
+  # Upstream #39464: with request logging on, the whole path of a signed address was written to the
+  # log.
+  @backlog @mc @priority-high
+  Scenario Outline: The MC's logs never hold a signed URL's token
+    Given the MC logs every request it gets
+    When a client uses <url>
+    Then the MC's logs do not hold that URL's token
+    And requests to other addresses are still logged
+
+    Examples:
+      | url                      |
+      | a signed asset URL       |
+      | an attachment upload URL |
+      | a webhook URL            |
+
   # The triage command is run by an operator next to an installed HAL-C2, with or without an
   # MC running.
   @mc @priority-low
@@ -535,6 +552,15 @@ Feature: MC diagnostics
     Given Codex is not installed
     When the operator runs "hal-c2 triage --agent codex"
     Then the command fails saying "codex" is not installed or was not found on the path
+
+  # Upstream #31761: a machine with only Antigravity's command-line agent had no agent to triage with.
+  @mc @backlog @priority-low
+  Scenario: The triage command can hand the prompt to Antigravity
+    Given the Antigravity command-line agent "agy" is installed beside Codex
+    When the operator runs "hal-c2 triage --agent antigravity"
+    Then Antigravity opens interactively in the triage folder with the prompt
+    And without "--agent" Antigravity is among the agents the operator is asked to choose from
+    But the runtime HAL-C2 installs for Antigravity threads does not count as that agent
 
   # Upstream #22753: triage ran only from a terminal, out of reach from the apps.
   @mc @desktop @mobile @backlog-desktop @backlog-mobile

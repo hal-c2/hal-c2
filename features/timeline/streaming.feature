@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34319
+#   https://github.com/pingdotgg/t3code/pull/32371
+#   https://github.com/pingdotgg/t3code/pull/38869
+#   https://github.com/pingdotgg/t3code/pull/38017
 #   https://github.com/pingdotgg/t3code/pull/35739
 #   https://github.com/pingdotgg/t3code/pull/35681
 #   https://github.com/pingdotgg/t3code/pull/35677
@@ -239,6 +243,15 @@ Feature: Streaming the agent's reply
     Then the first two tool calls fold behind "Worked for 2m" above the steer
     And the three later tool calls fold behind a "Continued for" row below the steer
 
+  # Upstream #38869: work a background subagent did after the turn ended was added to the turn's
+  # time.
+  @backlog @shared @priority-low
+  Scenario: Work a background subagent does after the turn is left out of the turn's time
+    Given a turn finished after 2 minutes with a background subagent still running
+    When the subagent starts another task five minutes later
+    Then the turn still reads "Worked for 2m"
+    And a "Continued for" time in that turn does not grow either
+
   # Upstream #22783: a steer's "Continued for" row opens only the work done after that steer.
   @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a steer's fold shows only the work after that steer
@@ -417,6 +430,14 @@ Feature: Streaming the agent's reply
     Then the reply is shown as it will be once finished
     And it does not change its layout when the turn ends
 
+  # Upstream #38017: two headings of the same name were told apart only once the reply had finished, so
+  # a link to the second one led nowhere until then.
+  @backlog @shared @priority-low
+  Scenario: A link to a repeated heading works while the reply is still being written
+    Given a reply still being written has two headings "Setup" and the link "Second setup" to the second one
+    When the user follows "Second setup"
+    Then the second "Setup" heading is brought into view
+
   # Upstream #27418: the git actions panel redrew with its menus on every streamed update.
   @backlog @shared @priority-low
   Scenario: The git actions do not redraw while a reply streams
@@ -467,6 +488,15 @@ Feature: Streaming the agent's reply
       | yesterday            | yesterday at 9:05 AM | 9:05 AM, 22nd September 2026      |
       | on September 20      | 9/20 9:05 AM         | 9:05 AM, 20th September 2026      |
       | on December 30, 2025 | 12/30/2025 9:05 AM   | 9:05 AM, 30th December 2025       |
+
+  # Upstream #32371: after the system's time zone changed, times stayed in the old one until the app was started again.
+  @shared @backlog @priority-low
+  Scenario: Times follow a change of the system's time zone
+    Given the client is running in New York's time zone and shows a message stamped "11:45 PM"
+    When the system's time zone changes to Bangkok's and the user opens the thread again
+    Then that message is stamped "11:45 AM", with its date as it is in Bangkok
+    And a message sent after the change is stamped in Bangkok's time
+    And other times the client shows, such as when a snooze or a usage limit ends, follow it too
 
   @shared
   Scenario: A reply that finishes while the connection is down is caught up
@@ -638,6 +668,7 @@ Feature: Streaming the agent's reply
       | Status only         | only the turn's status, as today                   |
       | Status and messages | the status and the finished message                |
       | Everything          | the status, the finished message and "Running git" |
+  # Upstream #34319: the phone folds a long message by the same rule.
   # Upstream #34306: a message folded on its length in text, so "Show full message" could reveal
   # only a few more lines.
   @backlog @shared
@@ -645,6 +676,14 @@ Feature: Streaming the agent's reply
     Given a message that is taller than the folded height but less than twice it
     Then the message is shown in full, with no "Show full message"
     But a message at least twice the folded height is folded
+
+  # Upstream #34319: folding a message again from its end left the reader somewhere else in the thread.
+  @backlog @desktop @mobile
+  Scenario: Showing less of a long message keeps what follows it in place
+    Given the user showed a long message in full and scrolled to its end
+    When the user shows less
+    Then what came after the message stays where it was on screen
+    And "Show full message" is where "Show less" was
   # Upstream #35008: while a run was starting its provider (such as booting Claude CLI or MCP
   # registration), clients showed "Thinking" before any provider turn existed.
   @shared @desktop @mobile @backlog-desktop @backlog-mobile

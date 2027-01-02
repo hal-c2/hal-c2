@@ -1,4 +1,17 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39007
+#   https://github.com/pingdotgg/t3code/pull/26845
+#   https://github.com/pingdotgg/t3code/pull/31727
+#   https://github.com/pingdotgg/t3code/pull/37654
+#   https://github.com/pingdotgg/t3code/pull/37526
+#   https://github.com/pingdotgg/t3code/pull/37512
+#   https://github.com/pingdotgg/t3code/pull/38845
+#   https://github.com/pingdotgg/t3code/pull/37845
+#   https://github.com/pingdotgg/t3code/pull/32125
+#   https://github.com/pingdotgg/t3code/pull/37472
+#   https://github.com/pingdotgg/t3code/pull/37471
+#   https://github.com/pingdotgg/t3code/pull/38315
+#   https://github.com/pingdotgg/t3code/pull/38334
 #   https://github.com/pingdotgg/t3code/pull/26069
 #   https://github.com/pingdotgg/t3code/pull/36599
 #   https://github.com/pingdotgg/t3code/pull/36586
@@ -149,6 +162,14 @@ Feature: Pi
       | the pi version check exits with an error           | Pi CLI is installed but failed to run.                                                                        |
       | pi prints no version                               | HAL-C2 could not determine the Pi version. Pi 0.80.5 or newer is required.                                    |
 
+  # Upstream #37654: checking Pi started its extensions in the home folder, where one of them indexed every file.
+  @backlog
+  Scenario: Checking Pi does not start its extensions in the user's home folder
+    Given the MC was started from the user's home folder
+    And Pi has an extension that indexes the folder it starts in
+    When the MC checks Pi
+    Then the extension runs in an empty folder of the MC's own, not in the home folder
+
   # Upstream #28400: "pi --version" had 4 seconds, so a healthy CLI that started slowly showed as
   # unavailable. The sign-in check keeps its 4 seconds.
   Scenario: A Pi whose version check takes 8 seconds is not shown as unavailable
@@ -196,6 +217,15 @@ Feature: Pi
     Then Pi runs the turn on "B" with thinking high
     And switching back to Pi's default model with Pi's default thinking uses that model's own level
 
+  # Upstream #37512: once an extension had switched Pi's model, the thread ran on it while still showing the user's choice.
+  @backlog @priority-high
+  Scenario: A turn runs on the model the user chose though an extension switched Pi's
+    Given the user chose a model and a thinking level for the thread
+    And a Pi extension has since switched Pi to another model and thinking level
+    When the user sends the next message
+    Then Pi runs it on the model and thinking level the user chose
+    But a thread left on "Pi default" keeps what the extension chose
+
   Scenario Outline: Pi access modes decide which tools ask first
     Given the thread runs Pi in <mode>
     When Pi wants to <action>
@@ -233,6 +263,23 @@ Feature: Pi
     When a Pi extension asks the user to pick from a list
     Then the choices appear in the composer and the answer goes back to the extension
 
+  # Upstream #32125: an extension's structured question was flattened into numbered lines under a generic header.
+  @shared @backlog
+  Scenario: A Pi extension's structured question keeps its header and its options' descriptions
+    Given a Pi extension's ask_user_question call asks "Which area should we work on?" under the header "Area", with the options "Server" and "Client" each described
+    When the question reaches the user
+    Then it is shown under the header "Area" with its two options and their descriptions
+    And the extension's own "Type something." row is not listed as an option
+    And the option the user picks reaches the extension as its own line
+
+  # Upstream #32125: a typed answer goes through the extension's own typed-answer step.
+  @shared @backlog
+  Scenario: A typed answer to a Pi extension's structured question is not read as an option number
+    Given a Pi extension's ask_user_question call offers three options
+    When the user types the answer "2" instead of picking an option
+    Then the extension receives "2" as the user's own words, not as its second option
+    And the user is not shown a second question for it
+
   # Upstream #29768: an error from a folder extension was titled "index", after its entry file.
   Scenario Outline: A Pi extension's error names the extension
     Given the Pi extension at "<path>" throws during a turn
@@ -247,6 +294,14 @@ Feature: Pi
     Given a Pi thread in HAL-C2
     When the user opens the same session in Pi's own terminal app
     Then the conversation continues there from the same session file
+
+  # Upstream #37472: after a restart the thread went back to the session from before an extension's handoff.
+  @backlog @priority-high
+  Scenario: A Pi thread resumes in the session an extension moved it to
+    Given a Pi extension moved the thread to a new session file, and the user told Pi a codeword there
+    When Pi is started again for the thread's next message
+    Then Pi continues in the new session file and knows the codeword
+    And the message is not added to the session file the thread left
 
   Scenario: Reverting a Pi turn rewinds Pi's session file
     Given a Pi thread with three turns
@@ -313,6 +368,13 @@ Feature: Pi
   Scenario: Pi delegates work to child threads through the HAL-C2 tools
     When Pi delegates a task
     Then the task appears as a child thread in the subagent view
+
+  # Upstream #39007: servers were only looked for while a Claude or Codex agent was running.
+  @backlog @shared
+  Scenario: A dev server a Pi agent starts is listed under its thread
+    Given only Pi agents are running and the user has the Pi thread open
+    When the Pi agent starts a dev server on port 8799 from its shell
+    Then port 8799 is listed among that thread's servers
 
   Scenario: Pi exiting mid-turn is reported
     Given a Pi turn is running
@@ -523,6 +585,25 @@ Feature: Pi
     Then Pi is asked to stop before its input is closed
     And the extension's shutdown work finishes before Pi exits
 
+  # Upstream #38845: every stop took a full second although Pi had gone at once.
+  @backlog
+  Scenario: Stopping a Pi that exits at once does not wait out its grace period
+    Given Pi exits as soon as it is asked to stop
+    When its session is closed
+    Then the session is closed well within the second Pi is given
+
+  # Upstream #37845: stopping a turn in which an extension moved Pi to another session brought the earlier conversation back.
+  @backlog
+  Scenario Outline: Stopping a turn keeps the session a Pi extension moved to
+    Given a Pi extension such as "/handoff" moved the thread to a new Pi session during a turn
+    When the user stops <what>
+    Then the next message goes on in the new session, not in the one before it
+
+    Examples:
+      | what                               |
+      | that turn                          |
+      | a compaction in the new session    |
+
   Scenario: A Pi that fails while starting is not left running
     When Pi starts but the session cannot finish setting up
     Then the Pi process is stopped
@@ -579,6 +660,15 @@ Feature: Pi
     When a Pi thread starts with the HAL-C2 tools
     Then Pi lists each of them as "mcp__hal-c2__" followed by the tool's name
 
+  # Upstream #26845: a model that wrote the tool's name Pi's own way was told there is no such tool.
+  @backlog
+  Scenario: Pi can also call a HAL-C2 tool by Pi's own spelling of its name
+    Given Pi 0.99 or newer runs a thread with the HAL-C2 tools
+    When the model calls "mcp__hal_c2__hal_c2_thread_read"
+    Then the call runs as "mcp__hal-c2__hal_c2_thread_read" would
+    And the model is told of each HAL-C2 tool only once
+    And a tool the user turned off with Pi's tool flags cannot be called by either name
+
   # Upstream #32231: the file that gives Pi the HAL-C2 tools was truncated and rewritten in place,
   # so a Pi session starting during the write loaded an empty or partial extension.
   Scenario: A Pi session that starts while another writes the HAL-C2 tools still gets them
@@ -597,6 +687,13 @@ Feature: Pi
     Given a Pi extension adds its own context files and skills to the system prompt
     When a Pi thread starts a turn
     Then Pi's system prompt holds both that extension's additions and HAL-C2's instructions
+
+  # Upstream #31727: Pi was the one agent never told to link the pull requests it works on.
+  @backlog
+  Scenario: Pi is told how to link the pull requests it works on
+    When a Pi thread starts a turn with the HAL-C2 tools
+    Then Pi's system prompt tells it to link every pull request it opens, takes over or pushes to
+    But without the HAL-C2 tools Pi's system prompt does not mention linking pull requests
 
   # Works around Pi asking OpenRouter for more output than the context can hold.
   Scenario Outline: Pi's output budget on OpenRouter is capped at 32,768 tokens
@@ -776,6 +873,18 @@ Feature: Pi
       | finishes               | Context compacted         | it carries Pi's summary and the token count before compaction  |
       | fails                  | Context compaction failed | it carries Pi's reason, or "Pi context compaction failed."     |
       | is stopped by the user | Context compaction stopped | it is shown as stopped, not failed                            |
+
+  # Upstream #37526: a /compact that Pi failed was listed as a finished turn.
+  @backlog @shared
+  Scenario Outline: The turn of a /compact ends as the compaction did
+    Given the user sent "/compact" to Pi
+    When the compaction <ends> after it has begun
+    Then the turn of "/compact" is shown as <state>
+
+    Examples:
+      | ends                          | state                     |
+      | fails                         | failed, with Pi's reason  |
+      | is cancelled by an extension  | finished                  |
 
   Scenario: Stopping a Pi thread while it compacts restarts Pi
     Given Pi is compacting the conversation
@@ -1106,6 +1215,15 @@ Feature: Pi
     When the user forks the Pi thread
     Then the copy of Pi's conversation is made with extensions and tools turned off
 
+  # Upstream #38315: a fork from a turn in an older Pi session file was refused by the newer file and lost Pi's own history.
+  @backlog
+  Scenario: Forking an older Pi turn uses the session that turn ran in
+    Given a Pi thread answered its first turn in one Pi session and later turns in a newer one
+    When the user forks the Pi thread after its first turn
+    Then the fork continues Pi's own conversation up to that turn and holds nothing later
+    And the original Pi sessions are unchanged
+    But when that older session is gone the fork starts from the thread's transcript
+
   Scenario: A restarted Pi thread shows only the conversation Pi still has
     Given a Pi thread that was reverted to its first turn
     When the MC restarts and the thread is read back from Pi's session file
@@ -1289,6 +1407,12 @@ Feature: Pi
     Then the tool call shows the screenshot as an image, not as text
     And its structured results are kept in the tool's details
 
+  # Upstream #37471: Pi reading an image file showed only "Read 1 file".
+  @backlog @shared
+  Scenario: An image Pi reads from the workspace is shown with the tool call
+    When Pi reads the image "shot.png" in the workspace
+    Then the work log shows a preview of "shot.png" with that tool call
+
   # Upstream #17853: Pi native abort outcomes are preserved
   @mc @plugin-pi
   Scenario: A turn Pi aborts on its own reads as interrupted
@@ -1343,6 +1467,15 @@ Feature: Pi
     When a Pi extension sends the notification "Lint finished\n3 warnings"
     Then the thread shows a notice with both lines
     And it is not folded into the tool calls
+
+  # Upstream #38334: after Pi's provider reconnected mid-thought, the abandoned attempt and the new one showed run together.
+  @backlog @shared
+  Scenario: Reasoning that Pi starts over shows only the new attempt
+    Given Pi has streamed part of its reasoning when its model's connection drops
+    When Pi streams that reasoning again from its start
+    Then the thread shows only the new attempt while it streams
+    And an attempt that ends with nothing in it leaves none of the abandoned text behind
+    And reasoning that had already finished is left as it was
 
   # Upstream #15791: ids built from the per-turn ordinal let one thread's notice replace another's.
   Scenario: Pi notices in two threads stay apart

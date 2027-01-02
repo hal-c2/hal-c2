@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39713
+#   https://github.com/pingdotgg/t3code/pull/38978
+#   https://github.com/pingdotgg/t3code/pull/37682
+#   https://github.com/pingdotgg/t3code/pull/37121
 #   https://github.com/pingdotgg/t3code/pull/34942
 #   https://github.com/pingdotgg/t3code/pull/27658
 #   https://github.com/pingdotgg/t3code/pull/23391
@@ -46,6 +50,14 @@ Feature: Starting a task from a phone
     When the user chooses "shop"
     Then the task is aimed at "shop" on "Office Mac"
 
+  # Upstream #37682: a new thread's draft could be tied to another project on an offline environment than the one shown.
+  @backlog @mobile @priority-high
+  Scenario: A new task belongs to the project shown, not to one it opened with
+    Given the new task opened on "api" on the unreachable "Office Mac"
+    When the user chooses "shop" on the connected "My MacBook" and attaches a video
+    Then the video uploads to "My MacBook"
+    And the send control does not read "Queue"
+
   # Upstream #17611: the draft named the workspace's folder ("server") while the picker named
   # the repository, and on iOS its header was empty.
   @backlog @mobile @priority-low
@@ -85,6 +97,18 @@ Feature: Starting a task from a phone
       | the only environment is still connecting    | Connecting to environment | add an environment  |
       | the only environment cannot be reached      | Environment unavailable   | add an environment  |
       | the only environment has no projects        | No projects found         | add a new project   |
+
+  # Upstream #39713: a connected machine without a provider asked the user to connect to it.
+  @backlog @mobile
+  Scenario Outline: A new task with no model to choose says what is missing
+    Given the user picked a project on "build-box", which is <state>
+    Then the user is told <message>
+    And what they type is kept as the task's draft
+
+    Examples:
+      | state                                          | message                                                             |
+      | connected and has no provider that can be used | "build-box" has no model, and to install or sign in to a provider there |
+      | not connected                                  | to connect to an environment to choose a model                      |
 
   @backlog @mobile
   Scenario: Switching the new task to another environment follows the same repository
@@ -170,6 +194,15 @@ Feature: Starting a task from a phone
     Given "feature/search" is not checked out anywhere
     When the user chooses "feature/search" as the task's branch
     Then the project folder is switched to "feature/search"
+    And the task will run on it
+
+  # Upstream #37121: the list said a branch was current after the folder had been switched elsewhere, and choosing it switched nothing.
+  @backlog @mobile
+  Scenario: A branch the list calls current is checked again when it is chosen
+    Given the phone's branch list shows "feature/a" as the current branch
+    And the project folder was switched to "main" after the list was loaded
+    When the user chooses "feature/a" as the task's branch
+    Then the project folder is switched to "feature/a"
     And the task will run on it
 
   @backlog @mobile
@@ -315,6 +348,14 @@ Feature: Starting a task from a phone
     Given the user is drafting a new task with No project chosen
     Then the project choice reads "No project"
     And No project is marked as chosen in the project picker
+
+  # Upstream #38978: No project took a few seconds to open and then replaced the project picked meanwhile.
+  @backlog @mobile @priority-low
+  Scenario: A project picked while No project is still opening is kept
+    Given the user chose No project for a new task and it is still opening
+    When the user picks the project "server" instead
+    Then the draft is for "server"
+    And it stays for "server" once No project has opened
 
   # Upstream #26800: picking a new project for an Unsent draft whose original project had been
   # removed lost the draft text and attachments.

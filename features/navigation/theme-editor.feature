@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39493
+#   https://github.com/pingdotgg/t3code/pull/38132
+#   https://github.com/pingdotgg/t3code/pull/38139
+#   https://github.com/pingdotgg/t3code/pull/38134
+#   https://github.com/pingdotgg/t3code/pull/37493
+#   https://github.com/pingdotgg/t3code/pull/38021
+#   https://github.com/pingdotgg/t3code/pull/37982
+#   https://github.com/pingdotgg/t3code/pull/30330
 #   https://github.com/pingdotgg/t3code/pull/25130
 #   https://github.com/pingdotgg/t3code/pull/23223
 #   https://github.com/pingdotgg/t3code/pull/27472
@@ -331,6 +339,14 @@ Feature: Custom themes
       When the user closes the editor without saving
       Then code is highlighted in dark colors again
 
+    # Upstream #38132: a published theme's wallpaper vanished from the editor's preview when the network
+    # came back.
+    @backlog @desktop @priority-low
+    Scenario: A theme's background picture stays in the editor's preview when the network returns
+      Given the user is editing a copy of a theme that has a background picture
+      When the network drops and comes back
+      Then the preview still shows the picture
+
     @backlog @desktop
     Scenario: A theme not made in the guided view opens with its colors untouched
       Given "Nord" was imported from a file
@@ -627,6 +643,12 @@ Feature: Custom themes
       When the user imports a theme file larger than 256 KB
       Then the file is refused with the size limit explained
 
+    # Upstream #30330: a file just under 1 MB was said to be "1024 KB".
+    @desktop @backlog @priority-low
+    Scenario: A refused theme file just under 1 MB is sized in megabytes
+      When the user imports a theme file of 1,048,100 bytes
+      Then the file is refused, saying it is 1.00 MB and the limit is 256 KB
+
     @desktop
     Scenario: An unreadable theme file suggests pasting
       When the user imports a theme file that cannot be read
@@ -699,6 +721,14 @@ Feature: Custom themes
       When the user imports a theme file with a name, an appearance and one color
       Then every other color comes from the built-in palette of that appearance
 
+    # Upstream #37982: an imported theme's own canvas and accent were ignored for the built-in palette,
+    # though the same file published from the themes folder used them.
+    @backlog @desktop
+    Scenario: An imported theme file that names its canvas and accent takes its other colors from them
+      When the user imports a dark theme file with a teal canvas, an orange accent and a sidebar color
+      Then the theme's canvas is teal and its accent orange
+      And every color the file leaves out is derived from those two, as when the MC publishes the file
+
     @desktop
     Scenario: A theme file can carry its other appearance
       When the user imports a theme file that has light colors and a dark variant
@@ -769,6 +799,15 @@ Feature: Custom themes
         | no name at all                          | VS Code theme              |
         | a name longer than 48 characters        | the first 48 characters    |
 
+    # Upstream #39493: of three themes whose long names began alike, two were taken for the first and
+    # not added.
+    @backlog @desktop @priority-low
+    Scenario: VS Code themes with the same long name are all added
+      Given no theme is installed
+      When the user imports three different VS Code themes that share one name of 48 characters together
+      Then three themes are added
+      And the second and third names are shortened to end in "2" and "3"
+
     @backlog @desktop
     Scenario: Light and dark VS Code files of one family become one theme
       When the user imports "Dusk Light.json" and "Dusk Dark.json" together
@@ -784,6 +823,14 @@ Feature: Custom themes
       When the user imports two VS Code themes that are both named "Dusk"
       Then each is labelled from its file name
       And a number is appended only when the file names are the same too
+
+    # Upstream #38134: a light and a dark file imported together became one theme without their CSS.
+    # Upstream #38139: same-named themes renamed by a batch import lost their CSS too.
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @desktop
+    Scenario: Theme files imported together keep their custom CSS
+      When the user imports two theme files together that share the same custom CSS
+      Then the themes added, whether paired into one or renamed apart, still carry it
 
     @desktop
     Scenario: A batch import reports the files that failed and adds the rest
@@ -821,6 +868,14 @@ Feature: Custom themes
       When the user imports a file named "nord-night.json" whose theme is called "Nord"
       And the user chooses Keep both
       Then the copy is named "Nord Night"
+
+    # Upstream #37493: keeping both on an import conflict dropped the imported theme's custom CSS.
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @desktop
+    Scenario: Keeping both copies of a theme keeps the imported one's custom CSS
+      Given "Nord" is installed
+      When the user imports another theme named "Nord" that carries custom CSS and chooses Keep both
+      Then the copy carries the custom CSS
 
     # Legacy: apps/web/src/components/settings/ThemeImportDialog.tsx (readThemeFile fills the editor, handleSubmit)
     @backlog @desktop
@@ -948,6 +1003,14 @@ Feature: Custom themes
       Given a marketplace theme is downloading
       When the user closes the dialog
       Then the download and import work stop
+
+    # Upstream #38021: leaving Appearance mid-download still installed the theme.
+    @backlog @desktop
+    Scenario: Leaving Appearance cancels a marketplace install
+      Given a marketplace theme is downloading
+      When the user goes back or to another settings page
+      Then the download stops
+      And the theme is not in the library when the user returns
 
     @backlog @desktop
     Scenario: Updating a marketplace theme asks first

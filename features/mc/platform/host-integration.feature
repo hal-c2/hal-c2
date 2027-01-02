@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39287
+#   https://github.com/pingdotgg/t3code/pull/38104
+#   https://github.com/pingdotgg/t3code/pull/23824
+#   https://github.com/pingdotgg/t3code/pull/30581
 #   https://github.com/pingdotgg/t3code/pull/36327
 #   https://github.com/pingdotgg/t3code/pull/33107
 #   https://github.com/pingdotgg/t3code/pull/31816
@@ -681,6 +685,20 @@ Feature: The MC working with its host machine
     When the MC sets up the git it starts
     Then git fetches "git@github.com:acme/shop.git" over SSH
 
+  # Upstream #23824: on a host without a desktop session each GitHub CLI lookup started a D-Bus daemon
+  # that outlived it, until the host ran out of resources.
+  @backlog @mc @priority-low
+  Scenario Outline: Asking the GitHub CLI for its sign-in leaves no D-Bus daemon behind
+    Given the MC runs on a Linux host <session>
+    When the MC asks the GitHub CLI for its token and its account several times
+    Then no more D-Bus daemons run on the host than before
+    And the GitHub CLI is run with <bus>
+
+    Examples:
+      | session                       | bus                                  |
+      | without a session bus         | starting a session bus turned off    |
+      | with a session bus configured | the session bus the host configured  |
+
   @mc
   Scenario Outline: Git stays on SSH where GitHub answers it, and goes to the GitHub CLI's sign-in where it refuses it
     Given the GitHub CLI on the host is signed in to github.com
@@ -796,6 +814,31 @@ Feature: The MC working with its host machine
     When one agent uses more memory than the machine can give
     Then that agent is killed and its turn fails with "Killed: out of memory."
     And the MC and the other agent keep running
+
+  # Upstream #39287: without swap the kernel slowed every agent to a halt for hours and killed none.
+  @backlog @mc
+  Scenario: On a Linux host without swap a runaway agent is killed, not every agent slowed
+    Given the MC runs on Linux under a systemd user manager on a machine without swap
+    And two threads each run an agent
+    When one agent uses more memory than the agents may have together
+    Then that agent is killed and the other goes on working at full speed
+    And swap is looked for again each time an agent starts
+
+  # Upstream #30581: the agents' memory limit was worked out once at start, so a container or VM
+  # given more memory kept throttling agents, and one given less could run out before an agent did.
+  @mc @backlog @priority-low
+  Scenario Outline: The agents' memory limit follows memory <changed> while the MC runs
+    Given the MC runs on Linux under a systemd user manager in a virtual machine
+    And its agents' memory limit was set from the machine's memory
+    When memory is <changed> while the MC runs
+    And an agent is started
+    Then the agents' memory limit is set again from the memory the machine has now
+    And when the limit cannot be set the agent still starts, and the next start tries again
+
+    Examples:
+      | changed |
+      | added   |
+      | removed |
 
   # Upstream #23913: rootless kind in an agent's session failed, asking for "Delegate=yes".
   @mc @priority-low
@@ -956,6 +999,18 @@ Feature: The MC working with its host machine
     Given the MC runs inside a WSL distribution with Windows drives mounted
     When a client resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
     Then the MC answers with the path's WSL mount path
+
+  # Upstream #38104: an agent in Git Bash names files as "/c/work/shot.png", and those did not open.
+  @backlog @mc @shared
+  Scenario Outline: Git Bash drive paths open on Windows
+    Given the MC runs on Windows and "C:\work\shot.png" and "C:\work\notes.md" exist outside the project
+    When an agent's reply <names>
+    Then <result>
+
+    Examples:
+      | names                                 | result                         |
+      | shows the image "/c/work/shot.png"    | the image is shown             |
+      | links the file "/c/work/notes.md"     | the link opens "notes.md"      |
 
   # Upstream #33064: revealing a local Windows drive-letter file in File Explorer spawned PowerShell
   # instead of using the desktop shell's native reveal call.

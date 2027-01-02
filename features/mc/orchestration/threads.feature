@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37364
 #   https://github.com/pingdotgg/t3code/pull/24442
 #   https://github.com/pingdotgg/t3code/pull/26074
 #   https://github.com/pingdotgg/t3code/pull/19704
@@ -128,6 +129,14 @@ Feature: Thread lifecycle in the orchestration engine
     When the provider in "t1" starts a subagent with a thread of its own
     Then the subagent's thread has no title regeneration mark
     And its title can be regenerated
+
+  # Upstream #37364: threads that had copied another thread's title mark stayed on "Regenerating…" for good.
+  @backlog @mc @shared @priority-low
+  Scenario: A title mark that no title job will clear is gone after the MC starts
+    Given the stored thread "t1" is marked as regenerating its title and no title job for it is waiting or running
+    When the MC starts
+    Then "t1" is no longer marked as regenerating its title
+    And a thread whose title job is still waiting keeps its mark
 
   @mc
   Scenario: Setting a title explicitly cancels a pending regeneration

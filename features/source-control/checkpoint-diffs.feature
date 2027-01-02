@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37879
 #   https://github.com/pingdotgg/t3code/pull/36606
 #   https://github.com/pingdotgg/t3code/pull/36332
 #   https://github.com/pingdotgg/t3code/pull/36343
@@ -232,6 +233,12 @@ Feature: What each turn changed
   Scenario: A leading space in a changed file's name survives selection
     When the user opens the change to " leading.ts" at the repository root from a turn
     Then the diff reveals " leading.ts" including its leading space
+
+  # Upstream #37879: a changed file whose name ends in a space was never shown when chosen from a turn.
+  @shared @backlog @priority-low
+  Scenario: A trailing space in a changed file's name survives selection
+    When the user opens the change to "src/trailing.ts " from a turn
+    Then the diff reveals "src/trailing.ts " including its trailing space
 
   # Upstream #36343: a turn diff follows a branch switch.
   @mc @shared @backlog-desktop @backlog-mobile

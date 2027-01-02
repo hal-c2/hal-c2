@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37727
+#   https://github.com/pingdotgg/t3code/pull/38731
+#   https://github.com/pingdotgg/t3code/pull/31710
 #   https://github.com/pingdotgg/t3code/pull/33192
 #   https://github.com/pingdotgg/t3code/pull/18850
 #   https://github.com/pingdotgg/t3code/pull/14786
@@ -326,6 +329,19 @@ Feature: Keyboard focus and keyboard-only use
       And Space chooses the focused action
       And Tab closes the menu with focus back on thread "B"
 
+    # Upstream #37727: menus opened from the keyboard on sidebar rows started with nothing selected.
+    @backlog @desktop
+    Scenario Outline: The menu of <row> opened from the keyboard starts on its first action
+      Given the thread list has keyboard focus on <row>
+      When the user opens its menu with Shift+F10 or the Menu key
+      Then the menu's first action has keyboard focus and is read by a screen reader
+
+      Examples:
+        | row                             |
+        | an unsent draft                 |
+        | a project                       |
+        | one of several selected threads |
+
   Rule: Keyboard-only settings navigation
 
     Background:
@@ -378,6 +394,20 @@ Feature: Keyboard focus and keyboard-only use
       When the user goes back from settings
       Then that thread is shown
 
+    # Upstream #38731: closing Settings or Usage with Escape left the focus nowhere.
+    @backlog @desktop
+    Scenario Outline: Closing <page> with Escape puts the focus back where it was
+      Given the user opened <page> with the keyboard from <opener>
+      When the user closes it with Escape
+      Then the focus is on <focus>
+
+      Examples:
+        | page     | opener                                         | focus                              |
+        | Settings | its button in the sidebar                      | its button in the sidebar          |
+        | Usage    | its button in the sidebar                      | its button in the sidebar          |
+        | Usage    | the composer, with its shortcut                | the composer                       |
+        | Settings | the command palette, opened from the composer  | the composer                       |
+
   Rule: Keyboard-only panels and window
 
     @desktop @backlog-desktop
@@ -410,6 +440,14 @@ Feature: Keyboard focus and keyboard-only use
       Given the user is typing in the composer
       When the user opens the right panel with its shortcut and closes it again
       Then focus is back in the composer
+
+    # Upstream #31710: returning to the window moved the caret to the composer and cleared the text selected in a reply.
+    @desktop @backlog
+    Scenario: Text selected in a reply is still selected after visiting another window
+      Given the user selected a sentence in a reply
+      When the user switches to another window and comes back
+      Then the sentence is still selected
+      But with nothing selected, coming back puts the caret in the composer
 
   Rule: The conversation and the palette are announced
 
