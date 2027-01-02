@@ -28,6 +28,7 @@ import { isCutDiff, type DiffChange } from "../diffSplit.ts";
 import type { ReviewDiff } from "../featureClient.ts";
 import { placeInDiff, type DiffFocus, type DiffPlace } from "./diffFocus.ts";
 import { type AnswerGuard, createAnswerGuard } from "./answerGuard.ts";
+import { approvalForm, TOO_SHORT, type ApprovalForm } from "./approvalPanel.ts";
 import { createDiffSections } from "./diffSections.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
@@ -69,7 +70,7 @@ import type { PaletteCommand } from "./paletteState.ts";
 import type { TextChunk } from "@opentui/core";
 import { createSetupBase } from "./setupBase.ts";
 import { chunk, styled } from "./styledText.ts";
-import { questionLines } from "./questionLines.ts";
+import { QUESTION_ROWS, questionLines } from "./questionLines.ts";
 import type { SecretReference } from "./sections/providerInstance.ts";
 import {
   type CardReference,
@@ -118,6 +119,8 @@ import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts"
 
 /** Options a question panel shows at once, scrolled around the highlight. */
 export const USER_INPUT_OPTION_WINDOW = 8;
+/** Rows of the terminal a question's card needs besides the question and its options. */
+const QUESTION_AROUND_ROWS = 4;
 /** The most pages of earlier turns a followed citation asks for. */
 const CITATION_PAGES = 20;
 /** How long a copied code block or table shows that it was copied. */
@@ -148,6 +151,10 @@ export interface ThreadViewOptions {
   readonly inlineImages?: boolean;
   /** Pixel size of a terminal cell, when known (sizes previews and the viewer). */
   readonly cellPixels?: () => CellPixels | null;
+  /** The rows of the whole terminal. */
+  readonly terminalRows?: () => number;
+  /** Whether the open thread's conversation is on the screen, not something in its place. */
+  readonly conversationShown?: () => boolean;
   /** The terminal size (the image viewer fills it). */
   readonly size: () => TuiSize;
   /** The prompt's text: what Alt+R tells the agent when it declines an approval. */
@@ -228,6 +235,8 @@ export interface ThreadView {
   readonly dispatch: (action: string, payload: unknown) => boolean;
   /** "userInput" while a question waits for an answer, otherwise "compose". */
   readonly composeMode: () => TuiMode;
+  /** The terminal's rows changed, which a question's options are windowed to. */
+  readonly terminalResized: () => void;
   /** The conversation pane was resized (the image viewer refits). */
   readonly resize: () => void;
   /** The diff or image view has the conversation pane. */
@@ -530,8 +539,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   // The keys answer what is shown, which news from the MC can change under a press.
   const approvalGuard = createAnswerGuard(options.nowMs);
   const questionGuard = createAnswerGuard(options.nowMs);
-  /** The selected request's row is out of view, as the timeline last said. */
-  let approvalOffscreen = false;
+  /** Which waiting calls' rows are whole in view, as the timeline last said; null with no timeline. */
+  let rowsInView: Readonly<Record<string, boolean>> | null = null;
+  /** The rows the conversation's pane has for its panels; null with no pane to say. */
+  let panelRoom: number | null = null;
+  /** What the panel shows of `approvalOnPanel`: what it does not show, no key approves. */
+  let approvalPanel: ApprovalForm | null = null;
+  let approvalOnPanel: string | null = null;
+  /** The page of a cut command that is shown, of the request it was turned on. */
+  let commandPage = { key: "", at: 0 };
   let questions: PendingUserInput[] = [];
   /**
    * The subagent of the open thread that last asked the user something, read beside it until
@@ -891,7 +907,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     state.set("timeline", timeline);
     shownRow = rowFacts();
     // Paging or a fold moves a request between its row and the panel.
-    const rowed = timeline.approvalRows.join("\n");
+    const rowed = `${timeline.width}\n${timeline.approvalAnchors.map((anchor) => anchor.requestId).join("\n")}`;
     if (rowed !== rowedApprovals) {
       rowedApprovals = rowed;
       publishApprovals();
@@ -1661,46 +1677,79 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const count = approvals.length;
     const index = Math.min(approvalIndex, Math.max(0, count - 1));
     const active = approvals[index] ?? null;
-    const rowed = new Set(timeline?.approvalRows);
+    const rowed = new Set(timeline?.approvalAnchors.map((anchor) => anchor.requestId));
     // What the panel says: the requests with no row, and the selected one while its
     // row is off screen, so nothing is answered that cannot be seen.
     const unrowed = approvals.filter(
-      (approval) => !rowed.has(approval.requestId) || (approvalOffscreen && approval === active),
+      (approval) =>
+        !rowed.has(approval.requestId) ||
+        (approval === active && rowsInView?.[approval.requestId] === false),
     );
     const spoken = active && unrowed.includes(active) ? active : null;
     const said = spoken ? describeApproval(spoken, keyName) : null;
     // With the selected request on its row, the panel names another and how to reach it.
     const named = spoken ?? unrowed[0] ?? null;
     const chooseKeys = keyPair(keyName("approval.previous"), keyName("approval.next"));
+    // The icon a call waiting for the user has on a row.
+    const icon = TOOL_ICONS.userInput.glyph;
+    const countText = named && count > 1 ? `${approvals.indexOf(named) + 1}/${count}` : "";
+    // What kind of permission the selected request wants.
+    const title = named ? approvalTitle(named.requestKind) : "";
+    const items = unrowed.map((approval) => ({
+      requestId: approval.requestId,
+      label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
+      active: approval === active,
+      failure: failedApprovals.get(approval.requestId) ?? "",
+    }));
+    // The answer chords are offered only for the request they would answer.
+    const select = keyed(chooseKeys, said ? "select" : "select it to answer").join("");
+    approvalOnPanel = keyOf(spoken);
+    if (commandPage.key !== approvalOnPanel) commandPage = { key: approvalOnPanel ?? "", at: 0 };
+    approvalPanel = named
+      ? approvalForm(
+          {
+            icon,
+            countText,
+            title,
+            items,
+            reason: said?.reason ?? "",
+            why: said?.why ?? "",
+            warnings: said?.warnings ?? [],
+            answers: said?.answers ?? [],
+            answerKeys: said?.canRespond
+              ? (keyPair(keyName("approval.approve"), keyName("approval.decline")) ?? "")
+              : "",
+            select: said && (count < 2 || !said.canRespond) ? "" : select,
+            problem: said?.problem ?? "",
+            moreKey: (keyName("timeline.pageDown") ?? "").replace("PageDown", "PgDn"),
+          },
+          Math.max(8, (timeline?.width ?? 80) - 2),
+          panelRoom ?? Infinity,
+          commandPage.at,
+          palette,
+        )
+      : null;
     state.set("approvals", {
       count,
       index,
       panel: unrowed.length > 0,
-      offscreen: approvalOffscreen,
-      // The icon a call waiting for the user has on a row.
-      icon: TOOL_ICONS.userInput.glyph,
-      countText: named && count > 1 ? `${approvals.indexOf(named) + 1}/${count}` : "",
-      // What kind of permission the selected request wants.
-      title: named ? approvalTitle(named.requestKind) : "",
-      items: unrowed.map((approval) => ({
-        requestId: approval.requestId,
-        label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
-        active: approval === active,
-        failure: failedApprovals.get(approval.requestId) ?? "",
-      })),
+      countText,
+      title,
+      items,
+      // What Approvals.qml draws, fitted to the pane.
+      form: approvalPanel,
       options: said?.options ?? [],
       warnings: said?.warnings ?? [],
       reason: said?.reason ?? "",
       why: said?.why ?? "",
       canRespond: said?.canRespond ?? false,
       problem: said?.problem ?? "",
-      // The answer chords are offered only for the request they would answer.
       hint: said
         ? said.canRespond
-          ? [...(count > 1 ? keyed(chooseKeys, "select") : []), ...said.chords].join(" · ")
+          ? [...(count > 1 && select !== "" ? [select] : []), ...said.chords].join(" · ")
           : ""
         : named
-          ? keyed(chooseKeys, "select it to answer").join("")
+          ? select
           : "",
     });
     // Say once why a request cannot be answered.
@@ -1741,6 +1790,26 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const chunkLine = (text: string, shown: boolean) =>
     styled(chunk(text, { fg: shown ? palette.accent : palette.dim }));
 
+  /**
+   * The rows a question and its options take. On a short terminal both take fewer, so the
+   * option Enter would send is always on the screen.
+   */
+  const questionRoom = (current: UserInputQuestion) => {
+    const room = Math.max(2, (options.terminalRows?.() ?? Infinity) - QUESTION_AROUND_ROWS);
+    const drawn = questionLines(
+      current.question,
+      questionWidth(),
+      questionsReadRtl(activeQuestion()?.questions ?? []),
+      palette,
+      Math.min(QUESTION_ROWS, Math.ceil(room / 2)),
+      options.commitDiffs?.(),
+    );
+    const window = Math.min(USER_INPUT_OPTION_WINDOW, Math.max(1, room - drawn.rows));
+    return { drawn, window };
+  };
+  /** ComposerPendingUserInputPanel: labels clip to the composer, less its frame and marker. */
+  const questionWidth = () => Math.max(8, (options.composerWidth?.() ?? 64) - 8);
+
   const publishUserInput = () => {
     publishQuestion();
     options.onQuestionChange?.();
@@ -1755,17 +1824,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const selected = question.selections[current.id] ?? [];
     const count = current.options.length;
     const at = highlight();
-    const start = Math.min(
-      Math.max(0, at - USER_INPUT_OPTION_WINDOW + 1),
-      Math.max(0, count - USER_INPUT_OPTION_WINDOW),
-    );
+    const { drawn, window } = questionRoom(current);
+    const start = Math.min(Math.max(0, at - window + 1), Math.max(0, count - window));
     const total = pending.questions.length;
     const rtl = questionsReadRtl(pending.questions);
     /** A row's parts from the side the card reads from. */
     const ordered = (...parts: Array<TextChunk | null>) =>
       styled(...(rtl ? parts.reverse() : parts));
-    // ComposerPendingUserInputPanel: labels clip to the composer, less its frame and marker.
-    const labelRoom = Math.max(8, (options.composerWidth?.() ?? 64) - 8);
+    const labelRoom = questionWidth();
     const signIn = current.secret ? signInAddress(current.signInUrl) : null;
     const { reference } = question;
     const waiting = waitingQuestions();
@@ -1792,40 +1858,32 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
             ? "pick an option above, or type your own, then Enter"
             : "Type your own answer, or leave blank to use the selected option",
       windowStart: start,
-      options: current.options
-        .slice(start, start + USER_INPUT_OPTION_WINDOW)
-        .map((option, offset) => {
-          const index = start + offset;
-          const isSelected = selected.includes(option.label);
-          const highlighted = index === at;
-          const label = clip(option.label, labelRoom);
-          const room = labelRoom - Bun.stringWidth(label) - 2;
-          const about = option.description === option.label ? "" : oneLine(option.description);
-          const box = current.multiSelect
-            ? isSelected
-              ? "[x]"
-              : "[ ]"
-            : isSelected
-              ? "(•)"
-              : "( )";
-          return {
-            index,
-            label: option.label,
-            description: option.description,
-            highlighted,
-            selected: isSelected,
-            text: `${highlighted ? "▸" : " "} ${box} ${option.label}`,
-            line: ordered(
-              chunk(highlighted ? (rtl ? " ◂" : "▸ ") : "  ", {
-                fg: highlighted ? palette.accent : palette.dim,
-              }),
-              chunk(rtl ? ` ${box}` : `${box} `, { fg: isSelected ? palette.accent : palette.dim }),
-              chunk(drawnLabel(label, labelRoom), { fg: highlighted ? palette.text : palette.dim }),
-              about && room > 3 ? chunk("  ") : null,
-              about && room > 3 ? chunk(drawnLabel(about, room), { fg: palette.dim }) : null,
-            ),
-          };
-        }),
+      options: current.options.slice(start, start + window).map((option, offset) => {
+        const index = start + offset;
+        const isSelected = selected.includes(option.label);
+        const highlighted = index === at;
+        const label = clip(option.label, labelRoom);
+        const room = labelRoom - Bun.stringWidth(label) - 2;
+        const about = option.description === option.label ? "" : oneLine(option.description);
+        const box = current.multiSelect ? (isSelected ? "[x]" : "[ ]") : isSelected ? "(•)" : "( )";
+        return {
+          index,
+          label: option.label,
+          description: option.description,
+          highlighted,
+          selected: isSelected,
+          text: `${highlighted ? "▸" : " "} ${box} ${option.label}`,
+          line: ordered(
+            chunk(highlighted ? (rtl ? " ◂" : "▸ ") : "  ", {
+              fg: highlighted ? palette.accent : palette.dim,
+            }),
+            chunk(rtl ? ` ${box}` : `${box} `, { fg: isSelected ? palette.accent : palette.dim }),
+            chunk(drawnLabel(label, labelRoom), { fg: highlighted ? palette.text : palette.dim }),
+            about && room > 3 ? chunk("  ") : null,
+            about && room > 3 ? chunk(drawnLabel(about, room), { fg: palette.dim }) : null,
+          ),
+        };
+      }),
       customAnswer: question.customAnswer,
       secret: current.secret === true,
       signIn: signIn && {
@@ -1889,17 +1947,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         total > 1
           ? chunk(`(${question.questionIndex + 1} of ${total})`, { fg: palette.dim })
           : null,
+        // The options are a window on a longer list.
+        count > window
+          ? chunk(`  ${start + 1}–${start + window} of ${count} options`, { fg: palette.dim })
+          : null,
       ),
       drawnQuestion: current.secret
         ? secretLines(current, labelRoom, rtl, palette, options.size().rows)
-        : questionLines(
-            current.question,
-            labelRoom,
-            rtl,
-            palette,
-            undefined,
-            options.commitDiffs?.(),
-          ),
+        : drawn,
       hint: [
         ...(current.multiSelect
           ? ["↑/↓ move", "Space toggle"]
@@ -1917,13 +1972,20 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** Key hints the thread adds to the prompt's own (^Y, ^A/^R, a set-aside question). */
   const publishHints = () => {
     const plan = detail ? latestActionableProposedPlan(detail) : null;
-    const approve = keyPair(keyName("approval.approve"), keyName("approval.decline"));
+    const asked = activeApproval();
+    const decline = keyName("approval.decline");
     const walk = keyPair(keyName("approval.previous"), keyName("approval.next"));
+    // A key that answers nothing now is not offered.
+    const answers =
+      asked && unread(asked) !== null
+        ? keyed(decline, "decline")
+        : keyed(
+            keyPair(keyName("approval.approve"), decline),
+            approvals.length > 1 && walk ? `approve (${walk})` : "approve",
+          );
     const items = [
       ...(plan ? keyed(keyName("plan.implement"), "implement") : []),
-      ...(approvals.length > 0
-        ? keyed(approve, approvals.length > 1 && walk ? `approve (${walk})` : "approve")
-        : []),
+      ...(asked ? answers : []),
     ];
     const reopen = keyName("userInput.reopen");
     const banner =
@@ -1977,12 +2039,37 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishApprovals();
   };
 
+  /** Why `approval` cannot be approved now: what it asks for is not on the screen. Null when it is. */
+  const unread = (approval: PendingApproval): string | null => {
+    const onPanel = approvalOnPanel === requestKey(approval);
+    if (onPanel ? !approvalPanel?.readable : panelRoom === 0)
+      return `${TOO_SHORT} what it asks for.`;
+    // Its row says it. One the timeline has not drawn yet is not read either.
+    return onPanel || rowsInView === null || rowsInView[approval.requestId]
+      ? null
+      : "It is shown now: press again to approve it.";
+  };
+
   const answerApproval = (decision: ProviderApprovalDecision, reply?: string) => {
     const approval = activeApproval();
     if (!detail || !approval || answeringApprovals.has(approval.requestId)) return;
     if (heldBack(approvalGuard)) return;
     if (approval.notResumable) {
       store.setStatus(PROVIDER_GONE, "error");
+      return;
+    }
+    // Declining and stopping need no reading.
+    const approves = decision !== "decline" && decision !== "cancel";
+    const held = !approves
+      ? null
+      : options.conversationShown?.() === false
+        ? "Go back to the conversation to read what it asks for."
+        : unread(approval);
+    if (held !== null) {
+      store.setStatus(held, "warning");
+      // A click may have chosen it: the panel shows what its row does not.
+      publishTimeline();
+      publishInteraction();
       return;
     }
     const [busy, done, failed] = APPROVAL_STATUS[decision];
@@ -3209,10 +3296,30 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (!selectApproval(payload)) return false;
         answerApproval("accept");
         return true;
-      case "approval.offscreen":
-        approvalOffscreen = (payload as { hidden?: unknown }).hidden === true;
+      // Timeline.qml: which waiting calls' rows are whole in view.
+      case "approval.rows":
+        rowsInView = (payload as { inView: Record<string, boolean> }).inView;
+        publishApprovals();
+        publishHints();
+        return true;
+      // Conversation.qml: the rows its pane has under the thread's header.
+      case "approval.room":
+        panelRoom = (payload as { rows: number }).rows;
+        publishApprovals();
+        publishHints();
+        return true;
+      // PgUp / PgDn read a command the panel has to cut.
+      case "approval.page": {
+        const pages = approvalPanel?.pages ?? 1;
+        if (pages < 2 || options.conversationShown?.() === false) return false;
+        const by = Number(field(payload, "by") ?? 1);
+        commandPage = {
+          ...commandPage,
+          at: Math.min(pages - 1, Math.max(0, commandPage.at + by)),
+        };
         publishApprovals();
         return true;
+      }
       case "approval.decline":
         if (!selectApproval(payload)) return false;
         answerApproval("decline");
@@ -3708,6 +3815,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     },
     dispatch,
     composeMode,
+    terminalResized: publishQuestion,
     resize: () => {
       publishQuestion();
       if (imageViewer) viewImage(shownImages);
@@ -3775,7 +3883,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? {
             // The rows the panel asks for: its options, and the comments and files under them.
             visibleOptions:
-              Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) +
+              Math.min(current.options.length, questionRoom(current).window) +
               (question.comments[current.id]?.length ?? 0) +
               (question.files[current.id]?.length ?? 0),
             primary: answerButton(),

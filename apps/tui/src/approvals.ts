@@ -38,6 +38,19 @@ export function describeApproval(
   /** "^A Approve", or the label alone when no key gives that answer. */
   const answer = (option: { key: string; label: string }) =>
     [option.key, option.label].filter(Boolean).join(" ");
+  const answers = !canRespond
+    ? []
+    : [
+        ...options.map((option) => ({
+          text: answer(option),
+          rank: KEPT_LONGEST.indexOf(option.decision),
+        })),
+        // The prompt's text goes with a decline as the reply.
+        ...(options.some((option) => option.decision === "decline")
+          ? keyed(keyName("approval.reply"), "Deny with reply")
+          : []
+        ).map((text) => ({ text, rank: KEPT_LONGEST.length })),
+      ];
   return {
     options,
     // A provider's caution sits on the line of the option it is about.
@@ -52,17 +65,19 @@ export function describeApproval(
     why: approval.fullAccessOverride ? fullAccessExplanation(approval.fullAccessOverride) : "",
     canRespond,
     problem: canRespond ? "" : PROVIDER_GONE,
-    // The chords that answer it. The prompt's text goes with a decline as the reply.
-    chords: canRespond
-      ? [
-          ...options.map(answer),
-          ...(options.some((option) => option.decision === "decline")
-            ? keyed(keyName("approval.reply"), "Deny with reply")
-            : []),
-        ]
-      : [],
+    // The chords that answer it, with the order they are kept in where not all fit.
+    answers,
+    chords: answers.map(({ text }) => text),
   };
 }
+
+const KEPT_LONGEST: ReadonlyArray<ProviderApprovalDecision> = [
+  "accept",
+  "decline",
+  "cancel",
+  "acceptForSession",
+  "acceptAlways",
+];
 
 /** What the web's approval panel says when the request cannot be answered. */
 export const PROVIDER_GONE = "Provider process is gone — interrupt or restart the run to respond.";

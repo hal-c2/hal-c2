@@ -348,11 +348,17 @@ export interface FoundPlace {
   readonly occurrence: number;
 }
 
+/** A waiting call's row: `line` starts it, `through` has its answers; what it asks for is between. */
+export interface ApprovalAnchor {
+  readonly requestId: string;
+  readonly key: string;
+  readonly line: number;
+  readonly through: number;
+}
+
 export interface TimelineState {
-  /** The pending approvals drawn on a row; the others show under the timeline. */
-  readonly approvalRows: ReadonlyArray<string>;
-  /** Where the selected request's row starts, for the view to say when it is off screen. */
-  readonly approvalAnchor: { readonly key: string; readonly line: number } | null;
+  /** The pending approvals drawn on a row, and where; the others show under the timeline. */
+  readonly approvalAnchors: ReadonlyArray<ApprovalAnchor>;
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
@@ -667,8 +673,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       showingLatest: true,
       canLoadEarlier: false,
       rowCount: 0,
-      approvalRows: [],
-      approvalAnchor: null,
+      approvalAnchors: [],
       windowStart: 0,
       windowEnd: 0,
       backgroundRefreshInMs: 0,
@@ -735,7 +740,6 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ),
     keyName,
     approvalFor: approvalCalls(rows, pending),
-    drawnApprovals: new Set(),
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
     failedApprovals: input.failedApprovals ?? new Map(),
@@ -973,8 +977,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     canLoadEarlier:
       window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns && !input.partialTurn,
     rowCount: rows.length,
-    approvalRows: [...ctx.drawnApprovals],
-    approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
+    approvalAnchors: approvalAnchors(items),
     windowStart: window.start,
     windowEnd: window.end,
     backgroundRefreshInMs:
@@ -1551,8 +1554,6 @@ interface RowContext {
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
   readonly approvalFor: ReadonlyMap<string, PendingApproval>;
-  /** The requests a row has been drawn for, filled as rows are drawn. */
-  readonly drawnApprovals: Set<string>;
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
   readonly failedApprovals: ReadonlyMap<string, string>;
@@ -2679,15 +2680,18 @@ function answeredLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | n
   ];
 }
 
-function approvalAnchor(
-  items: ReadonlyArray<TimelineItem>,
-  requestId: string | null,
-): TimelineState["approvalAnchor"] {
-  for (const { key, lines } of items) {
-    const at = lines.findIndex((entry) => entry.approval === requestId);
-    if (requestId !== null && at >= 0) return { key, line: at };
-  }
-  return null;
+function approvalAnchors(items: ReadonlyArray<TimelineItem>): ApprovalAnchor[] {
+  return items.flatMap(({ key, lines }) =>
+    lines.flatMap(({ approval: requestId }, line) => {
+      if (requestId === undefined) return [];
+      const answers = lines.findIndex((entry) =>
+        entry.parts?.some(
+          ({ payload }) => (payload as { requestId?: string } | null)?.requestId === requestId,
+        ),
+      );
+      return [{ requestId, key, line, through: Math.max(line, answers) }];
+    }),
+  );
 }
 
 /**
@@ -2843,7 +2847,6 @@ function approvalLines(
   ctx: RowContext,
 ): TimelineLine[] {
   const { palette } = ctx;
-  ctx.drawnApprovals.add(approval.requestId);
   const { requestId } = approval;
   const said = describeApproval(approval, ctx.keyName);
   const count = ctx.pendingApprovals.length;

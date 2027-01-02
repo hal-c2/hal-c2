@@ -164,7 +164,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "PageUp/PageDown",
-        description: "Scroll the conversation",
+        description: "Scroll the conversation · read on in an approval that is cut",
         chords: ["pageup", "pagedown"],
       },
       {

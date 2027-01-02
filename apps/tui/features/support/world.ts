@@ -49,6 +49,9 @@ export interface BootOptions {
   scheduler?: NonNullable<TestQmlOptions["scheduler"]>;
 }
 
+/** What bricks tell the host of the room they have: no answer to a key or a click. */
+const LAYOUT_REPORTS = new Set(["approval.room", "approval.rows"]);
+
 export interface World extends StepContext {
   readonly tags: ReadonlyArray<string>;
   readonly cleanups: Array<() => unknown>;
@@ -74,7 +77,7 @@ export interface World extends StepContext {
   hostOptions?: Partial<HostOptions>;
   /** Set at any time: takes what the host asks to run later, for a wait no test can sit out. */
   later?: NonNullable<HostOptions["after"]>;
-  /** Every action the host saw, oldest first. */
+  /** Every action the host saw, oldest first, without what the layout tells it by itself. */
   dispatched?: Array<{ action: string; payload: unknown }>;
   /**
    * Encode keys with the Kitty keyboard protocol, as modern terminals do, so
@@ -170,7 +173,9 @@ export async function boot(
       clipboard.push(text);
       return true;
     },
-    trace: (action, payload) => dispatched.push({ action, payload }),
+    trace: (action, payload) => {
+      if (!LAYOUT_REPORTS.has(action)) dispatched.push({ action, payload });
+    },
     promptCursorToEnd: (text) => {
       if (ctx.app) movePromptCursorToEnd(ctx.app.root, text);
     },
@@ -333,16 +338,23 @@ export async function advance(ctx: World, ms: number): Promise<void> {
   await (await boot(ctx)).advance(ms);
 }
 
-/** The first object with this `objectName`, depth first. Throws when missing. */
-export function findObject(ctx: World, objectName: string): QmlObject {
-  if (!ctx.app) throw new Error(`findObject(${objectName}): the client is not running`);
+/** The first object with this `objectName`, depth first, or null. */
+export function lookFor(ctx: World, objectName: string): QmlObject | null {
+  if (!ctx.app) throw new Error(`lookFor(${objectName}): the client is not running`);
   const queue: QmlObject[] = [ctx.app.root];
   while (queue.length > 0) {
     const object = queue.shift()!;
     if (object.get("objectName") === objectName) return object;
     queue.push(...object.children);
   }
-  throw new Error(`no object named "${objectName}" in the shell`);
+  return null;
+}
+
+/** As `lookFor`, and throws when it is missing. */
+export function findObject(ctx: World, objectName: string): QmlObject {
+  const found = lookFor(ctx, objectName);
+  if (found === null) throw new Error(`no object named "${objectName}" in the shell`);
+  return found;
 }
 
 export interface Geometry {

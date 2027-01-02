@@ -1,5 +1,6 @@
 # Sources:
 #   apps/tui/src/approvals.ts, approvals.test.ts
+#   apps/tui/src/host/approvalPanel.ts, approvalPanel.test.ts
 #   apps/tui/src/userInput.ts, userInput.test.ts
 #   apps/tui/src/proposedPlan.ts, proposedPlan.test.ts
 #   apps/tui/src/components/ComposerPendingUserInputPanel.tsx, ComposerPendingUserInputPanel.test.tsx
@@ -53,6 +54,27 @@ Feature: Approvals, questions and plans from the keyboard
     Given the agent has three pending approvals
     Then the approval panel is inside the conversation frame and as wide as the timeline
     And the selected approval's "▸" marker is in the accent colour
+
+  # hal-c2#4465: the panel was cut at its bottom, under a plan that took its rows, and its keys
+  # approved a command that never showed.
+  @tui
+  Scenario: A short terminal shows what an approval asks for before anything else
+    Given the terminal is made 80 by 14
+    And the agent is implementing a plan with five steps
+    When the agent asks to run a command longer than the terminal has rows for
+    Then the start of the command shows with the keys that answer it, and the plan makes room
+    When the user presses "PageDown"
+    Then the rest of the command shows
+
+  @tui
+  Scenario: An approval the terminal has no room to show can only be declined
+    Given the terminal is made 40 by 8
+    And the agent asks to run "rm -rf build"
+    When the user presses "Ctrl+A"
+    Then the status line says "Make the terminal taller to read what it asks for."
+    And the request stays pending out of view
+    When the user presses "Ctrl+R"
+    Then the request is declined
 
   @tui
   Scenario: Arrow keys choose between approvals when the reply is empty

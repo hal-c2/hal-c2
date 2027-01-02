@@ -10,7 +10,16 @@ import { fakeClient, project, shell, thread } from "../fakeClient.ts";
 import { selectThread } from "../threadUi.ts";
 import { approvalRequest, hostState, recorded, settle } from "../threadWorld.ts";
 import { addItem, startRun, type TurnWorld } from "../turnWorld.ts";
-import { boot, clickObject, findObject, pressKey, resize, snapshot, useClient } from "../world.ts";
+import {
+  boot,
+  clickObject,
+  findObject,
+  lookFor,
+  pressKey,
+  resize,
+  snapshot,
+  useClient,
+} from "../world.ts";
 import { CHILD, listChildThread, SUBAGENT } from "./timeline-subagents.steps.ts";
 
 interface ApprovalWorld extends TurnWorld {
@@ -146,7 +155,7 @@ step(
 
 step("the parent shows the error by the request", async (ctx: ApprovalWorld) => {
   expect(findObject(ctx, "approvalFailure-request-2").get("visible")).toBe(true);
-  expect(findObject(ctx, "approvalFailure-request-1").get("visible")).toBe(false);
+  expect(lookFor(ctx, "approvalFailure-request-1")).toBeNull();
   const { items } = hostState(ctx, "approvals") as {
     items: { requestId: string; failure: string }[];
   };
@@ -169,5 +178,5 @@ step("the user can answer it again", async (ctx: ApprovalWorld) => {
     ["t1", "request-2", "accept"],
     ["t1", "request-2", "accept"],
   ]);
-  expect(findObject(ctx, "approvalFailure-request-2").get("visible")).toBe(false);
+  expect(lookFor(ctx, "approvalFailure-request-2")).toBeNull();
 });

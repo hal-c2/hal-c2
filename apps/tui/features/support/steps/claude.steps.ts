@@ -20,7 +20,7 @@ import {
   startRun,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { findObject, pressKey, snapshot } from "../world.ts";
+import { findObject, lookFor, pressKey, snapshot } from "../world.ts";
 import { prepareHost, type ComposerWorld } from "./composer.steps.ts";
 
 type ClaudeWorld = TurnWorld & ComposerWorld;
@@ -222,7 +222,7 @@ step(
     expect(approvals(ctx).items[0].label).toBe("command: touch notes.txt");
     const screen = await snapshot(ctx);
     expect(screen).not.toContain("Full access still asks");
-    expect(findObject(ctx, "approvalWhy").get("visible")).toBe(false);
+    expect(lookFor(ctx, "approvalWhy")).toBeNull();
   },
 );
 

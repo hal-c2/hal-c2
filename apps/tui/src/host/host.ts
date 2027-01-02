@@ -699,6 +699,9 @@ export function createHost(given: HostOptions): Host {
     // The image preview fills the conversation pane (ImageLightbox).
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
     offline: () => offline(),
+    terminalRows: () => size.rows,
+    // A detail panel too wide to share takes the conversation's place (ShellWindow).
+    conversationShown: () => findableThread() !== null && !layout.rightPanel.asMain,
     promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",
     clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
@@ -1956,8 +1959,10 @@ export function createHost(given: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
+        if (threadView.dispatch("approval.page", { by: -1 })) return true;
         return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
+        if (threadView.dispatch("approval.page", { by: 1 })) return true;
         return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
@@ -2894,6 +2899,7 @@ export function createHost(given: HostOptions): Host {
       if (next.columns === size.columns && next.rows === size.rows) return;
       size = next;
       state.set("size", size);
+      threadView.terminalResized();
       publishLayout();
       publishSidebar();
       terminal.sync();
