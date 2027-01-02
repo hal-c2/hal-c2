@@ -362,5 +362,13 @@ threads/sidebar-list.feature:Threads on an offline environment are still listed
 threads/sidebar-list.feature:A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature:A thread's status has a spoken name
 source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project
+providers/usage.feature:Model shares and order follow the selected metric
+providers/usage.feature:Provider summaries are ranked by the selected metric
+providers/usage.feature:Usage model details count the actual tokens of unpriced records
+providers/usage.feature:Saved usage totals appear while history refreshes
+providers/usage.feature:Usage can be filtered by environment
+providers/usage.feature:Environments still scanning are shown as they finish
+providers/usage.feature:What a proxy handed out shows beside the totals, not in them
+providers/usage.feature:What each account a proxy pools used shows under it
 source-control/refs-and-branches.feature:A thread in a worktree goes back to its subfolder project
 source-control/refs-and-branches.feature:Picking a branch in a subfolder project keeps the thread in the project folder

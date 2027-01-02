@@ -874,3 +874,294 @@ fn nothing_connected_says_so() {
         "Connect an environment to see limits."
     );
 }
+
+/// Answers `environment` with `buckets`, each provider's from one directory.
+fn answer(hub: &Hub, environment: &str, refreshing: &[&str], buckets: Vec<Json>) {
+    let mut sources: Vec<Json> = Vec::new();
+    for bucket in &buckets {
+        let provider = bucket["provider"].as_str().unwrap();
+        let mut from = source(provider, &format!("/{environment}/{provider}"), 1);
+        if refreshing.contains(&provider) {
+            from["refreshing"] = json!(true);
+        }
+        if !sources.contains(&from) {
+            sources.push(from);
+        }
+    }
+    hub.mc.answer_on(
+        &hub.engine,
+        environment,
+        "server.getUsageSummary",
+        Ok(summary("2026-03-10T11:00:00Z", sources, buckets)),
+    );
+}
+
+/// The `field` of each of the rows.
+fn each(rows: &Json, field: &str) -> Vec<Json> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[field].clone())
+        .collect()
+}
+
+/// What the last call, for a summary, was asked over.
+fn last_ask(hub: &Hub) -> Json {
+    let last = hub.mc.calls.borrow().last().cloned().unwrap();
+    assert_eq!(last.1, "server.getUsageSummary");
+    last.2
+}
+
+#[test]
+fn the_metric_ranks_the_rows_and_the_chart_and_days_keep_their_places() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    answer(
+        &hub,
+        "env-1",
+        &[],
+        vec![
+            bucket("codex", "gpt", "2026-03-09", 500, 4.0),
+            bucket("codex", "gpt", "2026-03-10", 1500, 1.0),
+            bucket("claude", "opus", "2026-03-10", 1000, 15.0),
+        ],
+    );
+    let by_cost = usage(&hub)["summary"].clone();
+    assert_eq!(each(&by_cost["providers"], "id"), ["claude", "codex"]);
+    assert_eq!(each(&by_cost["models"], "model"), ["opus", "gpt"]);
+    hub.dispatch("usage.metric", json!({"metric": "tokens"}));
+    let by_tokens = usage(&hub)["summary"].clone();
+    assert_eq!(each(&by_tokens["providers"], "id"), ["codex", "claude"]);
+    assert_eq!(each(&by_tokens["models"], "model"), ["gpt", "opus"]);
+    for shown in [&by_cost, &by_tokens] {
+        assert_eq!(each(&shown["series"], "id"), ["codex", "claude"]);
+        assert_eq!(shown["chart"][29]["costUsd"], json!([1.0, 15.0]));
+        assert_eq!(
+            shown["periods"][0]["parts"],
+            json!({"costUsd": [1.0, 15.0], "totalTokens": [1500.0, 1000.0]})
+        );
+        assert_eq!(shown["periods"][1]["parts"]["costUsd"], json!([4.0, 0.0]));
+    }
+}
+
+#[test]
+fn an_opened_model_publishes_its_figures_by_itself() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    let mut turns = bucket("claude", "opus", "2026-03-10", 1000, 2.0);
+    turns["totals"]["cachedInputTokens"] = json!(3000);
+    turns["costParts"] = json!({"fast": {"uncachedInputUsd": 1.5, "cachedInputUsd": 0.5}});
+    answer(
+        &hub,
+        "env-1",
+        &[],
+        // Another agent's use of a model of the same name is not this one's.
+        vec![turns, bucket("codex", "opus", "2026-03-10", 7000, 7.0)],
+    );
+    assert_eq!(hub.published("usageModel"), Json::Null);
+    let before = usage(&hub);
+    let opus = json!({"provider": "claude", "model": "opus"});
+    hub.dispatch("usage.model", opus.clone());
+    assert_eq!(usage(&hub), before);
+    let model = hub.published("usageModel");
+    assert_eq!(model["costUsd"], 2.0);
+    assert_eq!(model["totalTokens"], 4000.0);
+    assert_eq!(model["perMillionUsd"], 500.0);
+    assert_eq!(model["cacheHitRate"], 0.75);
+    assert_eq!(model["chart"].as_array().unwrap().len(), 30);
+    assert_eq!(model["chart"][29]["costUsd"], json!([2.0]));
+    assert_eq!(
+        each(&model["costs"]["bySpeed"], "text"),
+        ["$2.00"],
+        "{model}"
+    );
+    // The whole names what only the other's total says.
+    assert_eq!(
+        each(&before["summary"]["costs"]["byType"], "text"),
+        ["$1.50", "$0.50", "$7.00"]
+    );
+    hub.dispatch("usage.model", opus);
+    assert_eq!(hub.published("usageModel"), Json::Null);
+}
+
+#[test]
+fn a_hidden_provider_counts_nowhere_and_stays_to_be_shown_again() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    let both = || {
+        vec![
+            bucket("codex", "gpt", "2026-03-10", 1000, 1.0),
+            bucket("claude", "opus", "2026-03-10", 1000, 3.0),
+        ]
+    };
+    answer(&hub, "env-1", &["codex"], both());
+    assert_eq!(usage(&hub)["summary"]["refreshing"], true);
+    hub.dispatch("usage.provider", json!({"id": "codex"}));
+    let page = usage(&hub);
+    assert_eq!(page["summary"]["costUsd"], 3.0);
+    assert_eq!(page["summary"]["sessions"], 1.0);
+    assert_eq!(each(&page["summary"]["models"], "model"), ["opus"]);
+    assert_eq!(page["summary"]["chart"][29]["costUsd"], json!([3.0]));
+    // Its figures are still being read, but none of what shows is its.
+    assert_eq!(page["summary"]["refreshing"], false);
+    assert_eq!(
+        page["providers"],
+        json!([
+            {"id": "codex", "label": "Codex", "shown": false},
+            {"id": "claude", "label": "Claude Code", "shown": true},
+        ])
+    );
+    hub.dispatch("usage.provider", json!({"id": "claude"}));
+    assert_eq!(
+        usage(&hub)["message"],
+        "Every provider with usage in this window is hidden."
+    );
+    hub.dispatch("usage.provider", json!({"id": "claude"}));
+    // One that appears later is shown.
+    let mut with_new = both();
+    with_new.push(bucket("opencode", "big", "2026-03-10", 10, 0.5));
+    answer(&hub, "env-1", &[], with_new);
+    let page = usage(&hub);
+    assert_eq!(each(&page["providers"], "shown"), [false, true, true]);
+    assert_eq!(page["summary"]["costUsd"], 3.5);
+
+    // The same providers count in limits.
+    hub.dispatch("usage.metric", json!({"metric": "limits"}));
+    let limits = |used| provider("codex", "me@x.io", used, "2026-03-10T11:00:00Z");
+    let mut unread = limits(10.0);
+    unread["instanceId"] = json!("codex-2");
+    unread["usageLimits"] = json!({"unavailable": {"reason": "probeFailed"}});
+    let claude = provider("claudeAgent", "me@x.io", 40.0, "2026-03-10T11:00:00Z");
+    providers(&hub, "env-1", json!([limits(10.0), unread, claude]));
+    let page = usage(&hub);
+    assert_eq!(each(&page["limits"]["pools"], "driver"), ["claudeAgent"]);
+    assert_eq!(page["limits"]["notices"], json!([]));
+    assert_eq!(each(&page["providers"], "shown"), [false, true]);
+    hub.dispatch("usage.provider", json!({"id": "codex"}));
+    assert_eq!(usage(&hub)["limits"]["pools"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_provider_this_app_cannot_name_is_left_out_and_said() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    answer(
+        &hub,
+        "env-1",
+        &[],
+        vec![
+            bucket("futurebot", "x", "2026-03-10", 1000, 9.0),
+            bucket("claude", "opus", "2026-03-10", 1000, 3.0),
+        ],
+    );
+    let page = usage(&hub);
+    assert_eq!(page["summary"]["costUsd"], 3.0);
+    assert_eq!(page["summary"]["sessions"], 1.0);
+    assert_eq!(each(&page["providers"], "id"), ["claude"]);
+    assert_eq!(
+        page["notices"],
+        json!([
+            "Usage of a provider this app does not know is left out. Update this app to show it."
+        ])
+    );
+}
+
+#[test]
+fn saved_figures_show_at_once_and_the_exact_ones_are_asked_for() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    assert_eq!(last_ask(&hub)["provisional"], true);
+    let spent = |cost| vec![bucket("codex", "gpt", "2026-03-10", 1000, cost)];
+    answer(&hub, "env-1", &["codex"], spent(1.0));
+    let page = usage(&hub);
+    assert_eq!(page["summary"]["costUsd"], 1.0);
+    assert_eq!(page["summary"]["providers"][0]["refreshing"], true);
+    assert_eq!(page["environments"][0]["status"], "scanning");
+    assert_eq!(last_ask(&hub).get("provisional"), None);
+    answer(&hub, "env-1", &[], spent(2.0));
+    let page = usage(&hub);
+    assert_eq!(page["summary"]["costUsd"], 2.0);
+    assert_eq!(page["summary"]["refreshing"], false);
+    assert_eq!(page["environments"][0]["status"], "ready");
+    assert!(hub.mc.pending("server.getUsageSummary").is_none());
+    // What is held is exact: a refresh asks for no less.
+    hub.dispatch("usage.refresh", json!({}));
+    hub.mc
+        .answer(&hub.engine, "server.refreshUsageRates", Ok(json!({})));
+    assert_eq!(last_ask(&hub).get("provisional"), None);
+}
+
+#[test]
+fn a_window_chosen_keeps_the_one_before_until_it_has_figures() {
+    let (hub, _) = rig(&[("a", "A", true), ("b", "B", true)]);
+    open(&hub, "cost");
+    let spent = |cost| vec![bucket("codex", "gpt", "2026-03-10", 1000, cost)];
+    answer(&hub, "a", &[], spent(1.0));
+    answer(&hub, "b", &[], spent(1.0));
+    hub.dispatch("usage.window", json!({"days": 7}));
+    let page = usage(&hub);
+    assert_eq!(
+        (&page["windowDays"], &page["shownDays"]),
+        (&json!(7), &json!(30))
+    );
+    assert_eq!(page["summary"]["costUsd"], 2.0);
+    assert_eq!(page["windowLabel"], "Feb 9 to Mar 10");
+    assert_eq!(
+        page["waiting"],
+        "Reading the past 7 days… The past 30 days stay until then."
+    );
+    // Gone back to, the one before is the one still shown, read again.
+    hub.dispatch("usage.window", json!({"days": 30}));
+    let page = usage(&hub);
+    assert_eq!(page["waiting"], "");
+    assert_eq!(page["summary"]["costUsd"], 2.0);
+    assert_eq!(last_ask(&hub)["sinceDay"], "2026-02-09");
+    // The window left answers late, and counts no more.
+    answer(&hub, "a", &[], spent(9.0));
+    answer(&hub, "b", &[], spent(9.0));
+    assert_eq!(usage(&hub)["summary"]["costUsd"], 2.0);
+    answer(&hub, "a", &[], spent(1.0));
+    answer(&hub, "b", &[], spent(1.0));
+
+    // One that fails is waited past; the first with figures replaces it.
+    hub.dispatch("usage.window", json!({"days": 7}));
+    let refused = || Err(McError::new("boom"));
+    hub.mc
+        .answer_on(&hub.engine, "a", "server.getUsageSummary", refused());
+    assert_eq!(usage(&hub)["shownDays"], 30);
+    answer(&hub, "b", &[], spent(0.5));
+    let page = usage(&hub);
+    assert_eq!(page["shownDays"], 7);
+    assert_eq!(page["summary"]["costUsd"], 0.5);
+    assert_eq!(page["windowLabel"], "Mar 4 to Mar 10");
+
+    // Nor does it stay when none is to come.
+    hub.dispatch("usage.window", json!({"days": 90}));
+    for environment in ["a", "b"] {
+        hub.mc.answer_on(
+            &hub.engine,
+            environment,
+            "server.getUsageSummary",
+            refused(),
+        );
+    }
+    let page = usage(&hub);
+    assert_eq!(page["shownDays"], 90);
+    assert_eq!(page["summary"], Json::Null);
+}
+
+#[test]
+fn the_hidden_providers_are_kept_on_this_device() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hub-usage-hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let launch = || Launch {
+        config_dir: Some(dir.clone()),
+        ..Launch::default()
+    };
+    let first = Hub::with(launch());
+    first.dispatch("usage.provider", json!({"id": "codex"}));
+    let second = Hub::with(launch());
+    let hidden = json!([{"id": "codex", "label": "Codex", "shown": false}]);
+    assert_eq!(usage(&second)["providers"], hidden);
+}

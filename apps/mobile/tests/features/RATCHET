@@ -895,6 +895,14 @@ providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
 providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
 providers/pi.feature: A Pi extension notification shows as a notice in the thread
+providers/usage.feature: Environments still scanning are shown as they finish
+providers/usage.feature: Model shares and order follow the selected metric
+providers/usage.feature: Provider summaries are ranked by the selected metric
+providers/usage.feature: Saved usage totals appear while history refreshes
+providers/usage.feature: Usage can be filtered by environment
+providers/usage.feature: Usage model details count the actual tokens of unpriced records
+providers/usage.feature: What a proxy handed out shows beside the totals, not in them
+providers/usage.feature: What each account a proxy pools used shows under it
 settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
 settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
 settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox
@@ -999,6 +1007,9 @@ settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
 settings/usage.feature: A banked reset credit is spent once the user confirms
+settings/usage.feature: A cost estimate says what share of its window has no price
+settings/usage.feature: A provider that appears after the user filtered usage is shown
+settings/usage.feature: A provider this app does not know leaves the rest of usage shown
 settings/usage.feature: A provider whose limits could not be read is named
 settings/usage.feature: A reset credit that cannot be used says why [no rate-limit window is in use, Nothing to reset right now.]
 settings/usage.feature: A reset credit that cannot be used says why [the account has no credit left, No reset credit left.]
@@ -1007,16 +1018,21 @@ settings/usage.feature: An environment on a newer usage format is left out and t
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
 settings/usage.feature: Back closes the reset question on a tablet
+settings/usage.feature: Cost breaks down by token type and speed
 settings/usage.feature: Leaving usage stops following limits
 settings/usage.feature: Limits are pooled per provider with one share per account
+settings/usage.feature: Only the figures still being read are dimmed
 settings/usage.feature: Opening limits checks them at most every five minutes
 settings/usage.feature: Refreshing limits checks them even within five minutes
 settings/usage.feature: Refreshing usage fetches prices and reads it again
 settings/usage.feature: Skipped session records are reported once, with the total
+settings/usage.feature: Switching the period keeps the previous one on screen until the new one answers
+settings/usage.feature: The Usage page shows cached figures immediately while refreshing exact totals
 settings/usage.feature: The user backs out of spending a reset credit
 settings/usage.feature: The user reads usage over a window [cost, 24 hours]
 settings/usage.feature: The user reads usage over a window [cost, 90 days]
 settings/usage.feature: The user reads usage over a window [tokens, 7 days]
+settings/usage.feature: Usage can be narrowed to the providers the user picks
 settings/usage.feature: Usage from several environments arrives as each finishes scanning
 settings/usage.feature: Usage of one environment leaves the others out
 settings/usage.feature: Usage remembers the view the user last chose

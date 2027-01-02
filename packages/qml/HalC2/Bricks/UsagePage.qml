@@ -6,9 +6,9 @@ import QtQuick.Layouts
 import HalC2.Shell
 import "js/providerIcons.js" as ProviderIcons
 
-// The usage page (UsageController publishes `usage`): cost or tokens over a
-// window, merged across the chosen environments, or how much of each
-// provider's limits is left.
+// The usage page (UsageController publishes `usage`, and the model opened as
+// `usageModel`): cost or tokens over a window, merged across the chosen
+// environments, or how much of each provider's limits is left.
 Rectangle {
     id: page
 
@@ -21,6 +21,19 @@ Rectangle {
     readonly property string metric: model ? model.metric : "limits"
     readonly property bool limitsShown: metric === "limits"
     readonly property var summary: model ? model.summary : null
+    // The model whose own figures show under its row, or null.
+    readonly property var opened: Shell.state.usageModel ?? null
+    // What the figures under a row hold as they close.
+    readonly property var closed: ({ provider: "", model: "", costUsd: 0, totalTokens: 0, unpriced: true, unpricedTokens: 0, perMillionUsd: null, cacheHitRate: null, tokens: [], reasoningTokens: 0, costs: null, chart: [], refreshing: false })
+    readonly property var filter: model?.providers ?? []
+    // The window chosen is still being read: the one before it is shown.
+    readonly property bool held: (model?.waiting ?? "").length > 0
+    readonly property bool hourly: model?.shownDays === 1
+    readonly property bool several: (summary?.series ?? []).length > 1
+    // Large text on a phone: a name and two columns of figures don't fit a line.
+    readonly property bool narrow: pageContent.width < 17.5 * Theme.type.meta.lineHeight
+    // What the whole is broken down by: "model" or "period".
+    property string breakdown: "model"
     readonly property var limits: model && model.limits ? model.limits : ({ pools: [], notices: [] })
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -44,6 +57,38 @@ Rectangle {
 
     function amount(row) {
         return page.metric === "tokens" ? page.tokens(row.totalTokens) : page.usd(row.costUsd);
+    }
+
+    // The ink of a figure: muted while it is the last one and newer is read.
+    function ink(refreshing) {
+        return page.held || refreshing ? page.muted : page.foreground;
+    }
+
+    // What a model's row says under its name: whose it is, and the figure the
+    // metric does not rank by.
+    function modelNote(row) {
+        const said = page.several ? [row.label] : [];
+        if (page.metric === "cost")
+            said.push(qsTr("%1 tokens").arg(page.tokens(row.totalTokens)));
+        else
+            said.push(row.unpriced ? qsTr("no known price") : page.usd(row.costUsd));
+        if (!row.unpriced && row.unpricedTokens > 0)
+            said.push(qsTr("%1 without a known price").arg(page.tokens(row.unpricedTokens)));
+        if (row.refreshing)
+            said.push(qsTr("refreshing"));
+        return said.join(" · ");
+    }
+
+    // A period's other figure, and each provider's part of it, in the
+    // chart's order whatever the metric.
+    function periodNote(row) {
+        const byTokens = page.metric === "tokens";
+        const said = [byTokens ? page.usd(row.costUsd) : qsTr("%1 tokens").arg(page.tokens(row.totalTokens))];
+        if (page.several) {
+            const parts = byTokens ? row.parts.totalTokens : row.parts.costUsd;
+            page.summary.series.forEach((provider, at) => said.push(qsTr("%1 %2").arg(provider.label).arg(byTokens ? page.tokens(parts[at]) : page.usd(parts[at]))));
+        }
+        return said.join(" · ");
     }
 
     // A row's part of the whole window, 0 to 1; 0 when nothing was used.
@@ -110,9 +155,10 @@ Rectangle {
         return left ? qsTr("%1 · next expires in %2").arg(banked).arg(left) : banked;
     }
 
-    // The columns of shares and amounts, so they line up down the page.
-    readonly property int shareWidth: Math.round(44 * Theme.fontScale)
-    readonly property int amountWidth: Math.round(84 * Theme.fontScale)
+    // The columns of shares and amounts, so they line up down the page: by a
+    // line's height, which follows the system's text size too.
+    readonly property int shareWidth: Math.round(2.75 * Theme.type.meta.lineHeight)
+    readonly property int amountWidth: Math.round(5.25 * Theme.type.meta.lineHeight)
 
     color: Theme.palette.color("canvas", "#0b0b0d")
 
@@ -124,6 +170,7 @@ Rectangle {
         subtle: true
         checked: selected
         implicitHeight: page.controlHeight
+        implicitWidth: Math.max(page.touch ? 44 : 0, implicitContentWidth + leftPadding + rightPadding)
         hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
         tint: selected ? Theme.palette.color("accentText", "#60a5fa") : Theme.palette.color("text", "#e4e4e7")
     }
@@ -139,10 +186,205 @@ Rectangle {
     }
 
     component Section: Label {
+        Layout.fillWidth: true
         Layout.topMargin: Theme.space.md
+        wrapMode: Text.Wrap
         color: page.muted
         font.pixelSize: Theme.type.meta.size
         font.weight: Font.DemiBold
+    }
+
+    // A figure beside what it is, with its part of the whole where it has one.
+    component Figure: GridLayout {
+        id: figure
+
+        required property string label
+        required property string value
+        property real part: -1
+        property bool dimmed: false
+
+        readonly property bool stacked: page.narrow && part >= 0
+
+        Layout.fillWidth: true
+        columns: stacked ? 2 : 3
+        columnSpacing: Theme.space.sm
+        rowSpacing: 0
+
+        Label {
+            Layout.fillWidth: true
+            Layout.columnSpan: figure.stacked ? 2 : 1
+            text: figure.label
+            wrapMode: Text.Wrap
+            color: page.muted
+            font.pixelSize: Theme.type.meta.size
+        }
+
+        Share {
+            Layout.fillWidth: figure.stacked
+            Layout.preferredWidth: page.shareWidth
+            visible: figure.part >= 0
+            part: figure.part
+        }
+
+        Label {
+            Layout.minimumWidth: figure.part >= 0 ? page.amountWidth : 0
+            horizontalAlignment: Text.AlignRight
+            text: figure.value
+            color: page.ink(figure.dimmed)
+            font.pixelSize: Theme.type.meta.size
+        }
+    }
+
+    // What a cost is made of (Rust's Spent.costs), by token type and by speed.
+    component CostParts: ColumnLayout {
+        id: costParts
+
+        property var costs: null
+        property bool dimmed: false
+
+        Layout.fillWidth: true
+        visible: costs !== null
+        spacing: Theme.space.xs
+
+        Repeater {
+            model: costParts.costs ? [["usageCostByType", qsTr("Cost by token type"), costParts.costs.byType], ["usageCostBySpeed", qsTr("Cost by speed"), costParts.costs.bySpeed]].filter(by => by[2].length > 0) : []
+
+            delegate: ColumnLayout {
+                id: costsBy
+
+                required property var modelData
+
+                objectName: modelData[0]
+                Layout.fillWidth: true
+                spacing: Theme.space.xs
+
+                Section {
+                    text: qsTr("%1 · %2").arg(costsBy.modelData[1]).arg(costParts.costs?.total ?? "")
+                }
+
+                Repeater {
+                    model: costsBy.modelData[2]
+
+                    delegate: Figure {
+                        required property var modelData
+
+                        objectName: "usageCostPart"
+                        label: modelData.unsplit ? qsTr("%1 · known only as a total").arg(modelData.label) : modelData.label
+                        value: modelData.text
+                        part: modelData.share
+                        dimmed: costParts.dimmed
+                    }
+                }
+            }
+        }
+    }
+
+    // The opened model's own figures over the window.
+    component ModelFigures: ColumnLayout {
+        id: figures
+
+        required property var spent
+
+        spacing: Theme.space.xs
+
+        Figure {
+            label: qsTr("Cost")
+            value: figures.spent.unpriced ? qsTr("No known price") : page.usd(figures.spent.costUsd)
+            dimmed: figures.spent.refreshing
+        }
+
+        Figure {
+            visible: figures.spent.perMillionUsd !== null
+            label: qsTr("Cost per million tokens")
+            value: page.usd(figures.spent.perMillionUsd ?? 0)
+            dimmed: figures.spent.refreshing
+        }
+
+        Figure {
+            label: qsTr("Tokens")
+            value: page.tokens(figures.spent.totalTokens)
+            dimmed: figures.spent.refreshing
+        }
+
+        Repeater {
+            model: figures.spent.tokens
+
+            delegate: Figure {
+                required property var modelData
+
+                Layout.leftMargin: Theme.space.md
+                label: modelData.label === "Output" && figures.spent.reasoningTokens > 0 ? qsTr("Output · %1 reasoning").arg(page.tokens(figures.spent.reasoningTokens)) : modelData.label
+                value: page.tokens(modelData.tokens)
+                part: modelData.share
+                dimmed: figures.spent.refreshing
+            }
+        }
+
+        Figure {
+            visible: figures.spent.unpricedTokens > 0
+            label: qsTr("Tokens without a known price")
+            value: page.tokens(figures.spent.unpricedTokens)
+            dimmed: figures.spent.refreshing
+        }
+
+        Figure {
+            visible: figures.spent.cacheHitRate !== null
+            label: qsTr("Cache hit rate, of input tokens")
+            value: figures.spent.cacheHitRate > 0 ? page.percent(figures.spent.cacheHitRate) : "0%"
+            dimmed: figures.spent.refreshing
+        }
+
+        // What has no price has no cost to draw.
+        UsageChart {
+            readonly property bool byTokens: page.metric === "tokens" || figures.spent.unpriced
+
+            objectName: "usageModelTrend"
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.space.sm
+            plotHeight: Math.round(96 * Theme.fontScale)
+            tickCount: 2
+            dimmed: page.held || figures.spent.refreshing
+            description: (byTokens ? (page.hourly ? qsTr("Hourly tokens of %1") : qsTr("Daily tokens of %1")) : (page.hourly ? qsTr("Hourly cost of %1") : qsTr("Daily cost of %1"))).arg(figures.spent.model)
+            series: [{
+                    label: figures.spent.model,
+                    color: page.providerColor(figures.spent.provider),
+                    driverKind: page.driverKind(figures.spent.provider)
+                }]
+            columns: figures.spent.chart.map(period => ({
+                label: period.label,
+                heading: period.heading,
+                values: byTokens ? period.totalTokens : period.costUsd
+            }))
+            format: byTokens ? page.tokens : page.usd
+        }
+
+        CostParts {
+            costs: figures.spent.costs
+            dimmed: figures.spent.refreshing
+        }
+
+        Label {
+            objectName: "usageModelNotSplit"
+            Layout.fillWidth: true
+            visible: figures.spent.costs === null
+            wrapMode: Text.Wrap
+            text: qsTr("The cost of each token type and speed is not counted.")
+            color: page.muted
+            font.pixelSize: Theme.type.meta.size
+        }
+
+        ShellButton {
+            objectName: "usageSetPrice"
+            // The table of prices needs a wide window.
+            visible: !page.touch && figures.spent.unpricedTokens > 0
+            Layout.topMargin: Theme.space.xs
+            text: qsTr("Set price")
+            Accessible.name: qsTr("Set price of %1").arg(figures.spent.model)
+            onClicked: {
+                Shell.dispatch("usagePrices.open");
+                Shell.dispatch("usagePrices.add", { model: figures.spent.model });
+            }
+        }
     }
 
     ColumnLayout {
@@ -277,6 +519,45 @@ Rectangle {
                     onClicked: Shell.dispatch("usage.window", { days: modelData[0] })
                 }
             }
+        }
+
+        // Whose usage and limits count.
+        Flow {
+            Layout.fillWidth: true
+            visible: page.filter.length > 1 || page.filter.some(provider => !provider.shown)
+            spacing: 4
+            Accessible.role: Accessible.Grouping
+            Accessible.name: qsTr("Providers counted")
+
+            Repeater {
+                // By place, so that the one pressed stays, and keeps the focus.
+                model: page.filter.length
+
+                delegate: Toggle {
+                    required property int index
+                    readonly property var provider: page.filter[index] ?? ({ id: "", label: "", shown: false })
+
+                    objectName: "usageProvider_" + provider.id
+                    text: provider.label
+                    iconName: selected ? "check" : ""
+                    selected: provider.shown
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    Accessible.description: qsTr("Counted in usage and limits")
+                    onClicked: Shell.dispatch("usage.provider", { id: provider.id })
+                }
+            }
+        }
+
+        Label {
+            objectName: "usageWaiting"
+            Layout.fillWidth: true
+            visible: !page.limitsShown && page.held
+            text: page.model?.waiting ?? ""
+            wrapMode: Text.Wrap
+            color: page.muted
+            font.pixelSize: Theme.type.meta.size
         }
 
         Repeater {
@@ -513,23 +794,26 @@ Rectangle {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: page.summary ? page.amount(page.summary) : ""
-                        color: page.foreground
+                        color: page.ink(page.summary?.refreshing)
                         font.pixelSize: Theme.type.display.size
                         font.weight: Font.DemiBold
                     }
 
                     Label {
+                        objectName: "usageEstimate"
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         text: {
                             if (!page.summary)
                                 return "";
-                            const count = page.sessions(page.summary.sessions);
-                            if (page.metric === "tokens")
-                                return count;
-                            if (page.summary.unpricedShare > 0)
-                                return qsTr("%1 · API estimate excludes %2% unpriced records").arg(count).arg((page.summary.unpricedShare * 100).toFixed(1));
-                            return qsTr("%1 · API estimate").arg(count);
+                            const said = [page.sessions(page.summary.sessions)];
+                            if (page.metric === "cost")
+                                said.push(qsTr("API estimate"));
+                            if (page.metric === "cost" && page.summary.unpricedShare > 0)
+                                said.push(qsTr("leaves out %1 of the tokens, which have no known price").arg(page.percent(page.summary.unpricedShare)));
+                            if (page.summary.refreshing)
+                                said.push(qsTr("refreshing"));
+                            return said.join(" · ");
                         }
                         color: page.muted
                         font.pixelSize: Theme.type.meta.size
@@ -561,6 +845,7 @@ Rectangle {
                                 height: providerShare.height
                                 radius: 2
                                 color: page.providerColor(modelData.id)
+                                opacity: page.held || modelData.refreshing ? 0.5 : 1
                             }
                         }
                     }
@@ -573,6 +858,7 @@ Rectangle {
 
                             required property var modelData
 
+                            objectName: "usageProviderRow_" + modelData.id
                             Layout.fillWidth: true
                             spacing: Theme.space.sm
 
@@ -591,21 +877,21 @@ Rectangle {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("%1  %2").arg(providerRow.modelData.label).arg(page.sessions(providerRow.modelData.sessions))
-                                color: page.foreground
+                                text: (providerRow.modelData.refreshing ? qsTr("%1  %2 · refreshing") : qsTr("%1  %2")).arg(providerRow.modelData.label).arg(page.sessions(providerRow.modelData.sessions))
+                                color: page.ink(providerRow.modelData.refreshing)
                                 font.pixelSize: Theme.type.body.size
-                                elide: Text.ElideRight
+                                wrapMode: Text.Wrap
                             }
 
                             Share {
                                 Layout.preferredWidth: page.shareWidth
-                                visible: providerShare.visible
+                                visible: providerShare.visible && !page.narrow
                                 part: page.share(providerRow.modelData)
                             }
 
                             Label {
                                 text: page.amount(providerRow.modelData)
-                                color: page.foreground
+                                color: page.ink(providerRow.modelData.refreshing)
                                 font.pixelSize: Theme.type.body.size
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: page.amountWidth
@@ -686,13 +972,12 @@ Rectangle {
                     UsageChart {
                         id: usageChart
 
-                        readonly property bool hourly: page.model !== null && page.model.windowDays === 1
-
                         objectName: "usageChart"
                         Layout.fillWidth: true
                         visible: series.length > 0 && columns.length > 0
-                        description: page.metric === "tokens" ? (hourly ? qsTr("Hourly processed tokens") : qsTr("Daily processed tokens")) : (hourly ? qsTr("Hourly cost") : qsTr("Daily cost"))
-                        series: (page.summary?.providers ?? []).map(provider => ({
+                        dimmed: page.held || (page.summary?.refreshing ?? false)
+                        description: page.metric === "tokens" ? (page.hourly ? qsTr("Hourly processed tokens") : qsTr("Daily processed tokens")) : (page.hourly ? qsTr("Hourly cost") : qsTr("Daily cost"))
+                        series: (page.summary?.series ?? []).map(provider => ({
                             label: provider.label,
                             color: page.providerColor(provider.id),
                             driverKind: page.driverKind(provider.id)
@@ -705,6 +990,11 @@ Rectangle {
                         format: page.metric === "tokens" ? page.tokens : page.usd
                     }
 
+                    CostParts {
+                        costs: page.metric === "cost" ? page.summary?.costs ?? null : null
+                        dimmed: page.summary?.refreshing ?? false
+                    }
+
                     Section {
                         text: qsTr("Totals")
                     }
@@ -712,38 +1002,43 @@ Rectangle {
                     Repeater {
                         model: page.summary ? [[qsTr("Processed tokens"), page.tokens(page.summary.totalTokens)], [qsTr("Cached input"), page.tokens(page.summary.cachedInputTokens)], [qsTr("Uncached input"), page.tokens(page.summary.uncachedInputTokens)], [qsTr("Output"), page.tokens(page.summary.outputTokens)], [qsTr("Cache savings"), page.usd(page.summary.cacheSavingsUsd)]] : []
 
-                        delegate: RowLayout {
-                            id: total
-
+                        delegate: Figure {
                             required property var modelData
 
-                            Layout.fillWidth: true
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: total.modelData[0]
-                                wrapMode: Text.Wrap
-                                color: page.muted
-                                font.pixelSize: Theme.type.meta.size
-                            }
-
-                            Label {
-                                text: total.modelData[1]
-                                color: page.foreground
-                                font.pixelSize: Theme.type.meta.size
-                            }
+                            label: modelData[0]
+                            value: modelData[1]
+                            dimmed: page.summary?.refreshing ?? false
                         }
                     }
 
                     Section {
-                        text: qsTr("Models")
+                        text: qsTr("Breakdown")
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Repeater {
+                            model: ["model", "period"]
+
+                            delegate: Toggle {
+                                required property string modelData
+
+                                objectName: "usageBreakdown_" + modelData
+                                text: modelData === "model" ? qsTr("By model") : page.hourly ? qsTr("By hour") : qsTr("By day")
+                                selected: page.breakdown === modelData
+                                onClicked: page.breakdown = modelData
+                            }
+                        }
                     }
 
                     Repeater {
-                        model: page.summary ? page.summary.models : []
+                        model: page.breakdown === "model" && page.summary ? page.summary.models : []
 
                         // Named and counted on one line, its part of the total a bar
-                        // under it in its provider's colour.
+                        // under it in its provider's colour. Pressed, its own figures
+                        // open under it.
                         delegate: Column {
                             id: modelRow
                             objectName: "usageModelRow"
@@ -751,60 +1046,115 @@ Rectangle {
                             required property var modelData
                             readonly property bool unpriced: page.metric === "cost" && modelData.unpriced
                             readonly property real part: page.share(modelData)
+                            readonly property bool open: page.opened !== null && page.opened.provider === modelData.provider && page.opened.model === modelData.model
 
                             Layout.fillWidth: true
-                            spacing: Theme.space.xs
+                            bottomPadding: open ? Theme.space.md : 0
 
-                            RowLayout {
+                            AbstractButton {
+                                id: modelButton
+
+                                objectName: "usageModelButton"
                                 width: parent.width
-                                spacing: Theme.space.sm
+                                implicitWidth: 0
+                                implicitHeight: Math.max(page.controlHeight, implicitContentHeight + topPadding + bottomPadding)
+                                topPadding: Theme.space.xs
+                                bottomPadding: Theme.space.xs
+                                hoverEnabled: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("%1, %2").arg(modelRow.modelData.model).arg(modelAmount.text)
+                                Accessible.description: modelRow.open ? qsTr("Hides its figures") : qsTr("Shows its figures")
+                                onClicked: Shell.dispatch("usage.model", {
+                                    provider: modelRow.modelData.provider,
+                                    model: modelRow.modelData.model
+                                })
 
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: modelRow.modelData.model
-                                    color: page.foreground
-                                    font.pixelSize: Theme.type.meta.size
-                                    elide: Text.ElideRight
+                                background: Rectangle {
+                                    radius: Theme.radiusSm
+                                    color: modelButton.hovered || modelButton.down ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
+                                    border.width: modelButton.visualFocus ? 2 : 0
+                                    border.color: Theme.palette.color("focus", "#3b82f6")
                                 }
 
-                                Share {
-                                    objectName: "modelShare"
-                                    Layout.preferredWidth: page.shareWidth
-                                    visible: !modelRow.unpriced
-                                    part: modelRow.part
-                                }
+                                contentItem: ColumnLayout {
+                                    spacing: Theme.space.xs
 
-                                Label {
-                                    objectName: "modelAmount"
-                                    Layout.preferredWidth: page.amountWidth
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: Text.AlignRight
-                                    text: modelRow.unpriced ? qsTr("Unpriced") : page.amount(modelRow.modelData)
-                                    color: page.foreground
-                                    font.pixelSize: Theme.type.meta.size
+                                    RowLayout {
+                                        spacing: Theme.space.sm
+
+                                        ShellChevron {
+                                            direction: modelRow.open ? "down" : "right"
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelRow.modelData.model
+                                            color: page.ink(modelRow.modelData.refreshing)
+                                            font.pixelSize: Theme.type.meta.size
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Share {
+                                            objectName: "modelShare"
+                                            Layout.preferredWidth: page.shareWidth
+                                            visible: !modelRow.unpriced
+                                            part: modelRow.part
+                                        }
+
+                                        Label {
+                                            id: modelAmount
+                                            objectName: "modelAmount"
+                                            Layout.preferredWidth: page.amountWidth
+                                            elide: Text.ElideRight
+                                            horizontalAlignment: Text.AlignRight
+                                            text: modelRow.unpriced ? qsTr("Unpriced") : page.amount(modelRow.modelData)
+                                            color: page.ink(modelRow.modelData.refreshing)
+                                            font.pixelSize: Theme.type.meta.size
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "modelNote"
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: Theme.icon.sm + Theme.space.sm
+                                        wrapMode: Text.Wrap
+                                        text: page.modelNote(modelRow.modelData)
+                                        color: page.muted
+                                        font.pixelSize: Theme.type.caption.size
+                                    }
+
+                                    Rectangle {
+                                        id: modelTrack
+
+                                        Layout.fillWidth: true
+                                        implicitHeight: 4
+                                        radius: 2
+                                        visible: !modelRow.unpriced
+                                        color: Theme.palette.color("surfaceRaised", "#1f1f24")
+
+                                        Rectangle {
+                                            objectName: "modelShareBar"
+                                            width: modelRow.part > 0 ? Math.max(2, modelTrack.width * modelRow.part) : 0
+                                            height: modelTrack.height
+                                            radius: 2
+                                            color: page.providerColor(modelRow.modelData.provider)
+                                            opacity: page.held || modelRow.modelData.refreshing ? 0.5 : 1
+                                        }
+                                    }
                                 }
                             }
 
-                            Rectangle {
-                                width: parent.width
-                                height: 4
-                                radius: 2
-                                visible: !modelRow.unpriced
-                                color: Theme.palette.color("surfaceRaised", "#1f1f24")
-
-                                Rectangle {
-                                    objectName: "modelShareBar"
-                                    width: modelRow.part > 0 ? Math.max(2, parent.width * modelRow.part) : 0
-                                    height: parent.height
-                                    radius: 2
-                                    color: page.providerColor(modelRow.modelData.provider)
+                            Loader {
+                                objectName: "usageModelFigures"
+                                active: modelRow.open
+                                visible: active
+                                x: Theme.icon.sm + Theme.space.sm
+                                width: parent.width - x
+                                sourceComponent: ModelFigures {
+                                    spent: page.opened ?? page.closed
                                 }
                             }
                         }
-                    }
-
-                    Section {
-                        text: page.model && page.model.windowDays === 1 ? qsTr("Hourly") : qsTr("Daily")
                     }
 
                     // Newest first, each a bar against the busiest period.
@@ -818,43 +1168,60 @@ Rectangle {
                             return most;
                         }
 
-                        model: page.summary ? page.summary.periods : []
+                        model: page.breakdown === "period" && page.summary ? page.summary.periods : []
 
-                        delegate: RowLayout {
+                        delegate: ColumnLayout {
                             id: periodRow
+                            objectName: "usagePeriodRow"
 
                             required property var modelData
 
                             Layout.fillWidth: true
-                            spacing: 8
+                            Layout.topMargin: Theme.space.xs
+                            spacing: 0
 
-                            Label {
-                                Layout.preferredWidth: Math.round(64 * Theme.fontScale)
-                                text: periodRow.modelData.label
-                                elide: Text.ElideRight
-                                color: page.muted
-                                font.pixelSize: Theme.type.caption.size
-                            }
+                            RowLayout {
+                                spacing: Theme.space.sm
 
-                            Item {
-                                Layout.fillWidth: true
-                                implicitHeight: 8
+                                Label {
+                                    Layout.preferredWidth: 4 * Theme.type.caption.lineHeight
+                                    text: periodRow.modelData.label
+                                    elide: Text.ElideRight
+                                    color: page.muted
+                                    font.pixelSize: Theme.type.caption.size
+                                }
 
-                                Rectangle {
-                                    objectName: "periodBar"
-                                    height: parent.height
-                                    radius: 2
-                                    width: periods.peak > 0 ? parent.width * (page.metric === "tokens" ? periodRow.modelData.totalTokens : periodRow.modelData.costUsd) / periods.peak : 0
-                                    color: Theme.palette.color("accent", "#3b82f6")
+                                Item {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 8
+
+                                    Rectangle {
+                                        objectName: "periodBar"
+                                        height: parent.height
+                                        radius: 2
+                                        width: periods.peak > 0 ? parent.width * (page.metric === "tokens" ? periodRow.modelData.totalTokens : periodRow.modelData.costUsd) / periods.peak : 0
+                                        color: Theme.palette.color("accent", "#3b82f6")
+                                        opacity: page.held || page.summary?.refreshing ? 0.5 : 1
+                                    }
+                                }
+
+                                Label {
+                                    objectName: "periodAmount"
+                                    Layout.preferredWidth: page.amountWidth
+                                    horizontalAlignment: Text.AlignRight
+                                    text: page.amount(periodRow.modelData)
+                                    elide: Text.ElideRight
+                                    color: page.ink(page.summary?.refreshing)
+                                    font.pixelSize: Theme.type.caption.size
                                 }
                             }
 
                             Label {
-                                Layout.preferredWidth: page.amountWidth
-                                horizontalAlignment: Text.AlignRight
-                                text: page.amount(periodRow.modelData)
-                                elide: Text.ElideRight
-                                color: page.foreground
+                                objectName: "periodNote"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: page.periodNote(periodRow.modelData)
+                                color: page.muted
                                 font.pixelSize: Theme.type.caption.size
                             }
                         }

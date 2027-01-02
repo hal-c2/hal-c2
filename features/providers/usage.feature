@@ -493,7 +493,7 @@ Feature: Usage
     Then the environment says it has no transcript directory for Grok
     And the Grok usage counted before is still in the totals
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Usage can be filtered by environment
     Given two connected environments
     When the user selects only one environment in Usage
@@ -522,7 +522,7 @@ Feature: Usage
     Then the session's "orbit-1" tokens and cost are counted in full
     And none of its "drift-9" tokens are
 
-  @desktop @mobile @backlog-mobile @priority-low
+  @desktop @mobile @priority-low
   Scenario: Environments still scanning are shown as they finish
     Given two connected environments, one slow to scan
     When the user opens Usage
@@ -563,7 +563,7 @@ Feature: Usage
   # A usage-source plugin (HalC2.Plugins.UsageSource) whose usage the transcripts already
   # count: the requests an agent sends through CLIProxyAPI are in its own transcript too.
   # The MC side is in plugins/cliproxyapi.feature.
-  @desktop @tui @mobile @backlog-mobile @plugin-cliproxyapi
+  @desktop @tui @mobile @plugin-cliproxyapi
   Scenario: What a proxy handed out shows beside the totals, not in them
     Given a connected environment whose CLIProxyAPI handed out 4 requests
     When the user opens Usage
@@ -571,7 +571,7 @@ Feature: Usage
 
   # A proxy pooling several accounts says what each used, named as its own page names
   # them (by email), under its line and still outside the totals.
-  @desktop @tui @mobile @backlog-mobile @plugin-cliproxyapi
+  @desktop @tui @mobile @plugin-cliproxyapi
   Scenario: What each account a proxy pools used shows under it
     Given a connected environment whose CLIProxyAPI pooled these accounts:
       | account       | requests | tokens | cost |
@@ -657,7 +657,7 @@ Feature: Usage
     And the model prices cannot be saved until the loop is removed
     But clearing "model-a" to "model-b" and mapping "model-b" to "model-a" in one save is accepted
 
-  @shared @backlog-desktop @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: Model shares and order follow the selected metric
     Given the Usage page shows model shares
     When the user switches the metric from cost to tokens
@@ -666,7 +666,7 @@ Feature: Usage
 
   # Upstream #15632: provider summaries on Usage kept their declaration order whatever the
   # selected metric ranked first.
-  @shared @backlog-desktop @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: Provider summaries are ranked by the selected metric
     Given the usage shows Claude at $15 and 1M tokens and Codex at $5 and 2M tokens
     When the user views it by cost
@@ -753,7 +753,7 @@ Feature: Usage
     Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
   # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
   # skewing unpriced token totals and cost per million tokens when record sizes differed.
-  @mc @shared @backlog-desktop @backlog-mobile
+  @mc @shared
   Scenario: Usage model details count the actual tokens of unpriced records
     Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
     When the user opens Usage and inspects that model's details
@@ -780,7 +780,7 @@ Feature: Usage
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
 
   # Upstream #25711: show saved totals before scanning history.
-  @mc @shared @backlog-desktop @backlog-mobile
+  @mc @shared
   Scenario: Saved usage totals appear while history refreshes
     Given the MC has saved usage records and prices
     When the user opens Usage during a history scan

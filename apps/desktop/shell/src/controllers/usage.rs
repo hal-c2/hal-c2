@@ -13,7 +13,15 @@
 //! one notice. An environment still scanning does not hold back the
 //! others. A plugin's source that other sources already count
 //! (`countsInTotals: false`, such as CLIProxyAPI's) is shown beside the
-//! totals and kept out of them, the models and the chart.
+//! totals and kept out of them, the models and the chart. The providers the
+//! user hid, and those this app does not know and no plugin names, are taken
+//! out before anything is added up.
+//!
+//! An environment none of whose figures for the window are held is first
+//! asked for what it last saved (`provisional`), whose sources still being
+//! read are marked as refreshing, and then for the exact figures. A window
+//! chosen while another shows leaves that one on the page until the new one
+//! has figures, or none are to come.
 //!
 //! Limits: no call of their own. While limits show, each chosen
 //! environment's `config` shape brings its providers' `usageLimits`, and
@@ -26,16 +34,25 @@
 //! 7 | 30 | 90, windowLabel, environmentId ("" for all), environments [{id,
 //! label, status: scanning | ready | failed | outdated | offline}], scanning,
 //! refreshing, notices [text], message (why there is nothing to show, or ""),
-//! detail (what will show there and when, or ""),
-//! summary {costUsd, totalTokens, sessions, unpricedShare, cacheSavingsUsd,
-//! cachedInputTokens, uncachedInputTokens, cacheCreationTokens, outputTokens,
-//! providers [{id, label, costUsd, totalTokens, sessions}], beside [{id,
+//! detail (what will show there and when, or ""), shownDays (the window the
+//! figures and windowLabel are of), waiting (that a window chosen since is
+//! still being read, or ""), providers [{id, label, shown}] every provider
+//! there is something of, the hidden ones too,
+//! summary {costUsd, totalTokens, sessions, unpricedShare (of the tokens),
+//! cacheSavingsUsd, cachedInputTokens, uncachedInputTokens,
+//! cacheCreationTokens, outputTokens, costs (what the cost is made of, see
+//! [`Spent::costs`]) | null, refreshing (a source of it is still being read),
+//! providers [{id, label, costUsd, totalTokens, sessions, refreshing}] the
+//! metric's biggest first, series [{id, label}] the same in the place each
+//! always has, beside [{id,
 //! label, costUsd, totalTokens, requests, accounts [{label, costUsd,
 //! totalTokens, requests}] the metric's biggest first}] (not in the totals),
-//! models [{provider, model, costUsd, totalTokens, unpriced}], periods [{key,
-//! label, costUsd, totalTokens}] newest first, chart [{key, label, heading,
-//! costUsd [one per provider], totalTokens [one per provider]}] every period
-//! of the window, oldest first} | null, limits {pools [{driver, label, windows [{key,
+//! models [{provider, label, model, costUsd, totalTokens, unpriced, unpricedTokens,
+//! refreshing}], periods [{key, label, costUsd, totalTokens, parts {costUsd
+//! [one per series], totalTokens [one per series]}}] newest first, chart
+//! [{key, label, heading, costUsd [one per series], totalTokens [one per
+//! series]}] every period of the window, oldest first} | null, limits {pools
+//! [{driver, label, windows [{key,
 //! label, remainingPercent, resetsAt, accounts [{name, usedPercent,
 //! resetsAt}]}], credits [{key, account, name, available, nextExpiresAt,
 //! busy, waiting (another of the account's is being used, or its limits are yet
@@ -43,11 +60,20 @@
 //! that banks several, creditId, label, description (what it refills)}]}],
 //! notices [text]} ({} unless limits show)}.
 //!
-//! Actions: `usage.metric {metric}` and `usage.window {days}` (kept on this
-//! device), `usage.environment {id}`, `usage.refresh`, and `usage.resetCredit
-//! {key, creditId?}`, which spends one of the row's banked reset credits: for
-//! a kind, only while `creditId` is still the one it offers. The palette's
-//! "usage.refresh" opens the page first. `usage.open` is Navigation's.
+//! And `usageModel`, by itself so that opening a model leaves the lists as
+//! they are: {provider, model, costUsd, totalTokens, unpriced,
+//! unpricedTokens, perMillionUsd | null, cacheHitRate | null, tokens [{label,
+//! tokens, share}], reasoningTokens, costs, chart (of one series),
+//! refreshing} of the model opened, or null.
+//!
+//! Actions: `usage.metric {metric}`, `usage.window {days}` and
+//! `usage.provider {id}`, which hides a provider or shows it again (all kept
+//! on this device), `usage.model {provider, model}`, which opens a model or
+//! closes it, `usage.environment {id}`, `usage.refresh`, and
+//! `usage.resetCredit {key, creditId?}`, which spends one of the row's banked
+//! reset credits: for a kind, only while `creditId` is still the one it
+//! offers. The palette's "usage.refresh" opens the page first. `usage.open`
+//! is Navigation's.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,6 +90,7 @@ use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me, Window};
 use crate::controllers::navigation::{Navigation, Route, at_kind};
 use crate::controllers::settings::Settings;
+use crate::controllers::usage_costs::Spent;
 use crate::controllers::usage_prices::{Environment, environments_of};
 use crate::json::Json;
 use crate::keybindings as keymap;
@@ -71,6 +98,7 @@ use crate::mc::{Mc, McError, SubId};
 use crate::store;
 
 const KEY: &str = "usage";
+const MODEL_KEY: &str = "usageModel";
 /// Where the metric and window are kept on this device.
 const PREFERENCES: &str = "usage";
 const METRICS: [&str; 3] = ["cost", "tokens", "limits"];
@@ -81,11 +109,18 @@ const LIMITS_THROTTLE_SECS: i64 = 5 * 60;
 const CONTRACT_SINCE: i64 = 4;
 const CONTRACT: i64 = 6;
 
-/// The providers usage reports, in the order the page lists them.
-const USAGE_PROVIDERS: [(&str, &str); 3] = [
+/// The providers whose usage this app can name, in the place each has on the
+/// chart and in the tables. A plugin's source brings its own name.
+const USAGE_PROVIDERS: [(&str, &str); 9] = [
     ("codex", "Codex"),
     ("claude", "Claude Code"),
     ("grok", "Grok Build"),
+    ("acpRegistry", "ACP Registry"),
+    ("antigravity", "Antigravity"),
+    ("cursor", "Cursor"),
+    ("muse", "Muse Code"),
+    ("opencode", "OpenCode"),
+    ("pi", "Pi"),
 ];
 const DRIVER_LABELS: [(&str, &str); 5] = [
     ("codex", "Codex"),
@@ -101,6 +136,33 @@ fn driver_label(driver: &str) -> Option<&'static str> {
         .iter()
         .find(|(d, _)| *d == driver)
         .map(|(_, l)| *l)
+}
+
+/// The id usage counts a provider's driver under.
+fn usage_provider(driver: &str) -> &str {
+    if driver == "claudeAgent" {
+        "claude"
+    } else {
+        driver
+    }
+}
+
+/// What this app calls a provider of usage; its id when it has no name for it.
+fn usage_name(id: &str) -> String {
+    USAGE_PROVIDERS
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map_or(id, |(_, name)| *name)
+        .to_owned()
+}
+
+/// `past 7 days`.
+fn window_words(days: i64) -> String {
+    if days == 1 {
+        "past 24 hours".into()
+    } else {
+        format!("past {days} days")
+    }
 }
 
 /// The zone the window's days and the labels of its hours are read in.
@@ -178,6 +240,14 @@ fn array(object: &Json, field: &str) -> Vec<Json> {
         .unwrap_or_default()
 }
 
+/// The list under `field`, where it is.
+fn list<'a>(object: &'a Json, field: &str) -> &'a [Json] {
+    object
+        .get(field)
+        .and_then(Json::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
 /// The object under `field`; null (which reads as empty) otherwise.
 fn object(value: &Json, field: &str) -> Json {
     match value.get(field) {
@@ -239,12 +309,49 @@ fn skipped_notice(records: f64) -> String {
     }
 }
 
-/// reasoningTokens are a part of outputTokens.
-fn tokens(totals: &Json) -> f64 {
-    number(totals, "uncachedInputTokens")
-        + number(totals, "cachedInputTokens")
-        + number(totals, "cacheCreationTokens")
-        + number(totals, "outputTokens")
+/// Whether some of a summary's figures are the last saved ones.
+fn provisional(summary: &Json) -> bool {
+    list(summary, "sources")
+        .iter()
+        .any(|source| source.get("refreshing") == Some(&Json::Bool(true)))
+}
+
+fn source_provider(source: &Json) -> String {
+    text(source.get("fingerprint").unwrap_or(&Json::Null), "provider")
+}
+
+/// The place a provider has on the chart and in the tables, whatever ranks
+/// the summaries: the agents in their order, then any plugin's source.
+fn provider_place(id: &str) -> (usize, String) {
+    let known = USAGE_PROVIDERS.iter().position(|(known, _)| *known == id);
+    (known.unwrap_or(USAGE_PROVIDERS.len()), id.to_owned())
+}
+
+/// Each provider's cost and tokens of one period.
+type Parts = HashMap<String, (f64, f64)>;
+
+fn add_part(parts: &mut Parts, provider: &str, spent: &Spent) {
+    let part = parts.entry(provider.to_owned()).or_default();
+    part.0 += spent.cost;
+    part.1 += spent.tokens;
+}
+
+/// The rows a chart draws: each period with `amounts` of its place, the cost
+/// and tokens of every series.
+fn chart(periods: &[Period], amounts: impl Fn(i64) -> (Vec<f64>, Vec<f64>)) -> Vec<Json> {
+    (0..)
+        .zip(periods)
+        .map(|(place, period)| {
+            let (cost, used) = amounts(place);
+            json!({
+                "key": period.key,
+                "label": period.label,
+                "heading": period.heading,
+                "costUsd": cost,
+                "totalTokens": used,
+            })
+        })
+        .collect()
 }
 
 /// Which period of `window` a bucket falls in, counted from its first; -1 for
@@ -306,6 +413,17 @@ struct Answer {
     summary: Json,
     /// What the summary was asked over.
     window: Json,
+}
+
+/// One environment to read, and how.
+struct Ask {
+    generation: u64,
+    environment: String,
+    window: Json,
+    /// The user asked for it: `refreshing` counts it.
+    rescan: bool,
+    /// Not for what the MC last saved.
+    exact: bool,
 }
 
 /// Where an account's reset credit is spent: `provider.consumeResetCredit`'s
@@ -373,22 +491,30 @@ struct Offer {
     status: String,
 }
 
-#[derive(Clone, Default)]
-struct Sum {
-    cost: f64,
-    tokens: f64,
-    sessions: f64,
-    records: f64,
-    unpriced: f64,
+/// What stays on the page while a window chosen since is being read.
+struct Previous {
+    days: i64,
+    answers: HashMap<String, Answer>,
 }
 
-impl Sum {
-    fn add(&mut self, cost: f64, tokens: f64, records: f64, unpriced: f64) {
-        self.cost += cost;
-        self.tokens += tokens;
-        self.records += records;
-        self.unpriced += unpriced;
-    }
+/// One period of the chart: {key, label, heading}.
+struct Period {
+    key: String,
+    label: String,
+    heading: String,
+}
+
+/// What the answers add up to, kept until something it is made of changes:
+/// the store changes many times a second while agents work, and a window
+/// holds thousands of buckets.
+struct Figures {
+    metric: String,
+    environments: Vec<Environment>,
+    summary: Json,
+    model: Json,
+    notices: Vec<String>,
+    /// Every provider with usage, the hidden ones too: (id, label).
+    providers: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -423,6 +549,13 @@ pub struct Usage {
     window_days: i64,
     environment: String,
     answers: HashMap<String, Answer>,
+    previous: Option<Previous>,
+    /// The providers the user hid: one that appears later is shown.
+    hidden: Vec<String>,
+    /// The model whose own figures are on the page: (provider, model).
+    opened: Option<(String, String)>,
+    /// None once the answers, or what of them is counted, changed.
+    figures: Option<Figures>,
     /// Bumped by every read; an answer lands only if nothing was asked since.
     generation: u64,
     refreshing: i32,
@@ -461,6 +594,10 @@ impl Controller for Usage {
             window_days: 30,
             environment: String::new(),
             answers: HashMap::new(),
+            previous: None,
+            hidden: Vec::new(),
+            opened: None,
+            figures: None,
             generation: 0,
             refreshing: 0,
             configs: HashMap::new(),
@@ -493,6 +630,10 @@ impl Controller for Usage {
         {
             self.window_days = days;
         }
+        self.hidden = list(&kept, "hidden")
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
         let me = self.me.clone();
         self.bridge.watch(engine, "route", move |engine, route| {
             let open = at_kind(route, "usage");
@@ -569,13 +710,35 @@ impl Controller for Usage {
                 if !WINDOWS.contains(&days) || days == self.window_days {
                     return true;
                 }
-                self.window_days = days;
-                // The last window's numbers are not this one's.
-                self.answers.clear();
+                self.choose_window(days);
                 self.keep(engine);
                 if self.open {
+                    if self.metric != "limits" {
+                        self.read(engine, false);
+                    }
                     self.update(engine);
                 }
+                self.publish(engine);
+            }
+            "usage.provider" => {
+                let id = text(payload, "id");
+                if id.is_empty() {
+                    return true;
+                }
+                match self.hidden.iter().position(|hidden| *hidden == id) {
+                    Some(at) => {
+                        self.hidden.remove(at);
+                    }
+                    None => self.hidden.push(id),
+                }
+                self.figures = None;
+                self.keep(engine);
+                self.publish(engine);
+            }
+            "usage.model" => {
+                let model = (text(payload, "provider"), text(payload, "model"));
+                self.opened = (self.opened.as_ref() != Some(&model)).then_some(model);
+                self.figures = None;
                 self.publish(engine);
             }
             "usage.environment" => {
@@ -584,6 +747,7 @@ impl Controller for Usage {
                     return true;
                 }
                 self.environment = id;
+                self.figures = None;
                 if self.open {
                     self.update(engine);
                 }
@@ -651,7 +815,7 @@ impl Usage {
         Settings::of(engine).write_device(
             engine,
             PREFERENCES,
-            json!({"metric": self.metric, "windowDays": self.window_days}),
+            json!({"metric": self.metric, "windowDays": self.window_days, "hidden": self.hidden}),
         );
     }
 
@@ -667,6 +831,8 @@ impl Usage {
             self.openings += 1;
             self.offers.clear();
             self.settling.clear();
+            self.opened = None;
+            self.figures = None;
             self.unfollow();
             self.publish(engine);
             return;
@@ -685,6 +851,7 @@ impl Usage {
         }
         if !self.environment.is_empty() && !self.environments(engine).contains(&self.environment) {
             self.environment.clear();
+            self.figures = None;
         }
         if self.metric == "limits" {
             self.follow(engine);
@@ -707,6 +874,43 @@ impl Usage {
             }
         }
         self.publish(engine);
+    }
+
+    /// The figures of the window shown stay until the one chosen has some; a
+    /// window gone back to before then is the one still shown.
+    fn choose_window(&mut self, days: i64) {
+        let answers = std::mem::take(&mut self.answers);
+        let left = std::mem::replace(&mut self.window_days, days);
+        self.figures = None;
+        if self.previous.is_none() && answers.values().any(|a| compatible(&a.summary)) {
+            self.previous = Some(Previous {
+                days: left,
+                answers,
+            });
+        }
+        if let Some(previous) = self.previous.take_if(|previous| previous.days == days) {
+            self.answers = previous.answers;
+        }
+    }
+
+    /// The answers on the page and the window they are of.
+    fn shown(&self) -> (i64, &HashMap<String, Answer>) {
+        match &self.previous {
+            Some(previous) => (previous.days, &previous.answers),
+            None => (self.window_days, &self.answers),
+        }
+    }
+
+    /// The answers changed: the window chosen replaces the one before once it
+    /// has figures, or none are to come.
+    fn answered(&mut self) {
+        self.figures = None;
+        let mut answers = self.answers.values();
+        if answers.clone().any(|a| compatible(&a.summary))
+            || !answers.any(|a| a.status == "scanning")
+        {
+            self.previous = None;
+        }
     }
 
     fn targets(&self, engine: &Engine) -> Vec<String> {
@@ -774,6 +978,7 @@ impl Usage {
             answers.insert(id, answer);
         }
         self.answers = answers;
+        self.answered();
         let input = self.window();
         let mut scanning: Vec<String> = self
             .answers
@@ -783,79 +988,91 @@ impl Usage {
             .collect();
         scanning.sort();
         for id in scanning {
+            // What is held stays until the exact figures land; only where
+            // nothing is are the saved ones worth asking for.
+            let exact = compatible(&self.answers[&id].summary);
+            let ask = Ask {
+                generation,
+                environment: id.clone(),
+                window: input.clone(),
+                rescan,
+                exact,
+            };
             if !rescan {
-                self.summarize(engine, generation, &id, &input, rescan);
+                self.summarize(engine, ask);
                 continue;
             }
             self.refreshing += 1;
             // New prices or not, the history is read again.
             let me = self.me.clone();
-            let input = input.clone();
-            let environment = id.clone();
             self.mc.call(
                 &id,
                 "server.refreshUsageRates",
                 json!({}),
                 Box::new(move |engine, _| {
-                    me.run(engine, |c, engine| {
-                        c.summarize(engine, generation, &environment, &input, rescan);
-                    });
+                    me.run(engine, |c, engine| c.summarize(engine, ask));
                 }),
             );
         }
         self.publish(engine);
     }
 
-    fn summarize(
-        &mut self,
-        engine: &Engine,
-        generation: u64,
-        environment: &str,
-        input: &Json,
-        rescan: bool,
-    ) {
-        if generation != self.generation {
-            if rescan {
+    fn summarize(&mut self, engine: &Engine, ask: Ask) {
+        if ask.generation != self.generation {
+            if ask.rescan {
                 self.refreshing -= 1;
             }
             self.publish(engine);
             return;
         }
         let me = self.me.clone();
-        let (environment_id, input) = (environment.to_owned(), input.clone());
+        let mut input = ask.window.clone();
+        if !ask.exact {
+            input["provisional"] = json!(true);
+        }
         self.mc.call(
-            environment,
+            &ask.environment.clone(),
             "server.getUsageSummary",
-            input.clone(),
+            input,
             Box::new(move |engine, result| {
-                me.run(engine, |c, engine| {
-                    if rescan {
-                        c.refreshing -= 1;
-                    }
-                    if generation != c.generation || !c.answers.contains_key(&environment_id) {
-                        c.publish(engine);
-                        return;
-                    }
-                    let answer = match result {
-                        Err(_) => Answer {
-                            status: "failed".into(),
-                            ..Answer::default()
-                        },
-                        Ok(summary) => Answer {
-                            status: "ready".into(),
-                            summary: if summary.is_object() {
-                                summary
-                            } else {
-                                Json::Null
-                            },
-                            window: input,
-                        },
-                    };
-                    c.answers.insert(environment_id, answer);
-                    c.publish(engine);
-                });
+                me.run(engine, |c, engine| c.on_summary(engine, ask, result));
             }),
         );
+    }
+
+    fn on_summary(&mut self, engine: &Engine, ask: Ask, result: Result<Json, McError>) {
+        let current =
+            ask.generation == self.generation && self.answers.contains_key(&ask.environment);
+        // Saved figures show at once, and the exact ones are asked for.
+        let saved = current && !ask.exact && result.as_ref().is_ok_and(provisional);
+        if ask.rescan && !saved {
+            self.refreshing -= 1;
+        }
+        if !current {
+            self.publish(engine);
+            return;
+        }
+        let answer = match result {
+            Err(_) => Answer {
+                status: "failed".into(),
+                ..Answer::default()
+            },
+            Ok(summary) => Answer {
+                status: if saved { "scanning" } else { "ready" }.into(),
+                summary: if summary.is_object() {
+                    summary
+                } else {
+                    Json::Null
+                },
+                window: ask.window.clone(),
+            },
+        };
+        self.answers.insert(ask.environment.clone(), answer);
+        self.answered();
+        if saved {
+            self.summarize(engine, Ask { exact: true, ..ask });
+        }
+        self.publish(engine);
     }
 
     /// Each chosen environment re-reads its providers' limits; the answers
@@ -980,20 +1197,42 @@ impl Usage {
         self.sources.clear();
     }
 
-    /// The chosen environments' summaries merged, or null while none has
-    /// answered. What was left out is said in `notices`.
-    fn summary(&self, engine: &Engine, notices: &mut Vec<String>) -> Json {
-        struct Contribution {
-            id: String,
-            summary: Json,
-            window: Json,
+    /// What the answers add up to, worked out again only once something it is
+    /// made of changed.
+    fn figures(&mut self, engine: &Engine) -> &Figures {
+        let environments = self.known(engine);
+        let kept = self
+            .figures
+            .take_if(|kept| kept.metric == self.metric && kept.environments == environments);
+        let figures = kept.unwrap_or_else(|| self.merge(engine, environments));
+        self.figures.insert(figures)
+    }
+
+    /// The chosen environments' summaries merged, null while none has
+    /// answered. What was left out is said in the notices.
+    fn merge(&self, engine: &Engine, environments: Vec<Environment>) -> Figures {
+        struct Contribution<'a> {
+            id: &'a str,
+            summary: &'a Json,
+            window: &'a Json,
         }
-        let mut current: Vec<Contribution> = Vec::new();
-        let mut ids: Vec<&String> = self.answers.keys().collect();
+        let (days, answers) = self.shown();
+        let mut figures = Figures {
+            metric: self.metric.clone(),
+            environments,
+            summary: Json::Null,
+            model: Json::Null,
+            notices: Vec::new(),
+            providers: Vec::new(),
+        };
+        let notices = &mut figures.notices;
+        let mut current: Vec<Contribution<'_>> = Vec::new();
+        let targets = self.targets(engine);
+        let mut ids: Vec<&String> = answers.keys().filter(|id| targets.contains(id)).collect();
         ids.sort();
         let several = ids.len() > 1;
         for id in ids {
-            let answer = &self.answers[id];
+            let answer = &answers[id];
             if answer.status == "failed" || answer.status == "offline" {
                 notices.push(if several {
                     format!("{} could not report usage.", self.label(engine, id))
@@ -1017,39 +1256,70 @@ impl Usage {
                 continue;
             }
             current.push(Contribution {
-                id: id.clone(),
-                summary: answer.summary.clone(),
-                window: answer.window.clone(),
+                id,
+                summary: &answer.summary,
+                window: &answer.window,
             });
         }
         if current.is_empty() {
-            return Json::Null;
+            return figures;
         }
 
         // The newest read owns each transcript directory; ties go to the
         // lower id.
         current.sort_by(|a, b| {
-            let left = instant(&text(&a.summary, "readAt"));
-            let right = instant(&text(&b.summary, "readAt"));
-            right.cmp(&left).then_with(|| a.id.cmp(&b.id))
+            let left = instant(&text(a.summary, "readAt"));
+            let right = instant(&text(b.summary, "readAt"));
+            right.cmp(&left).then_with(|| a.id.cmp(b.id))
         });
-        let mut owners: HashMap<String, String> = HashMap::new();
+        // The providers this app can name; the newest read names a plugin's.
+        let mut names: HashMap<String, String> = USAGE_PROVIDERS
+            .iter()
+            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect();
+        for contribution in current.iter().rev() {
+            for source in list(contribution.summary, "sources") {
+                let label = text(source, "label");
+                if !label.is_empty() {
+                    names.insert(source_provider(source), label);
+                }
+            }
+        }
+        let used: HashSet<String> = current
+            .iter()
+            .flat_map(|contribution| list(contribution.summary, "buckets"))
+            .map(|bucket| text(bucket, "provider"))
+            .collect();
+        if used.iter().any(|id| !names.contains_key(id)) {
+            notices.push(
+                "Usage of a provider this app does not know is left out. Update this app to show it."
+                    .into(),
+            );
+        }
+        figures.providers = used
+            .into_iter()
+            .filter_map(|id| names.get(&id).map(|name| (id, name.clone())))
+            .collect();
+        let counts =
+            |id: &str| names.contains_key(id) && !self.hidden.iter().any(|hidden| hidden == id);
+
+        let mut owners: HashMap<String, &str> = HashMap::new();
         let mut duplicates: Vec<String> = Vec::new();
         for contribution in &current {
-            for source in array(&contribution.summary, "sources") {
-                if text(&source, "status") == "missing" {
+            for source in list(contribution.summary, "sources") {
+                if text(source, "status") == "missing" || !counts(&source_provider(source)) {
                     continue;
                 }
-                let key = fingerprint(&source);
+                let key = fingerprint(source);
                 if owners.contains_key(&key) {
                     duplicates.push(format!(
                         "{}: {}",
-                        self.label(engine, &contribution.id),
-                        text(&object(&source, "fingerprint"), "resolvedHomePath")
+                        self.label(engine, contribution.id),
+                        text(&object(source, "fingerprint"), "resolvedHomePath")
                     ));
                     continue;
                 }
-                owners.insert(key, contribution.id.clone());
+                owners.insert(key, contribution.id);
             }
         }
         if !duplicates.is_empty() {
@@ -1059,53 +1329,51 @@ impl Usage {
             ));
         }
 
-        let mut total = Sum::default();
-        let (mut cache_savings, mut cached, mut uncached, mut creation, mut output) =
-            (0.0, 0.0, 0.0, 0.0, 0.0);
-        let mut providers: HashMap<String, Sum> = HashMap::new();
-        let mut models: BTreeMap<(String, String), Sum> = BTreeMap::new();
-        let mut periods: BTreeMap<String, Sum> = BTreeMap::new();
-        // Each provider's part of each period, which the chart draws. A
-        // period is counted from the start of the window its summary was
-        // asked over: while a read is in flight that environment still shows
-        // its last answer, asked over an earlier window, and keeps its place
-        // on the chart.
-        let mut parts: HashMap<i64, HashMap<String, Sum>> = HashMap::new();
-        // Plugin sources: their names, and those other sources already count.
-        let mut labels: BTreeMap<String, String> = BTreeMap::new();
-        let mut beside: BTreeMap<String, Sum> = BTreeMap::new();
-        // Their accounts, by name: a proxy pooling several says what each used.
-        let mut beside_accounts: BTreeMap<String, BTreeMap<String, Sum>> = BTreeMap::new();
-        let hourly = self.window_days == 1;
+        let mut total = Spent::default();
+        let mut providers: HashMap<String, Spent> = HashMap::new();
+        let mut models: BTreeMap<(String, String), Spent> = BTreeMap::new();
+        let mut periods: BTreeMap<String, Parts> = BTreeMap::new();
+        // Each provider's part of each period, which the chart draws, and the
+        // opened model's. A period is counted from the start of the window
+        // its summary was asked over: while a read is in flight that
+        // environment still shows its last answer, asked over an earlier
+        // window, and keeps its place on the chart.
+        let mut places: HashMap<i64, Parts> = HashMap::new();
+        let mut trend: HashMap<i64, Parts> = HashMap::new();
+        // Plugin sources that other sources already count, and their
+        // accounts by name: a proxy pooling several says what each used.
+        let mut beside: BTreeMap<String, Spent> = BTreeMap::new();
+        let mut beside_accounts: BTreeMap<String, BTreeMap<String, Spent>> = BTreeMap::new();
+        // The providers whose figures are the last saved ones.
+        let mut refreshing: HashSet<String> = HashSet::new();
+        let hourly = days == 1;
         // Records the owning reads could not understand, said once for all.
         let mut skipped = 0.0;
         for contribution in &current {
             let mut owned: HashSet<String> = HashSet::new();
             let mut aside: HashSet<String> = HashSet::new();
-            for source in array(&contribution.summary, "sources") {
-                if text(&source, "status") == "missing"
-                    || owners.get(&fingerprint(&source)) != Some(&contribution.id)
+            for source in list(contribution.summary, "sources") {
+                if text(source, "status") == "missing"
+                    || owners.get(&fingerprint(source)) != Some(&contribution.id)
                 {
                     continue;
                 }
-                skipped += number(&source, "malformedRecords");
-                let provider = text(&object(&source, "fingerprint"), "provider");
-                let label = text(&source, "label");
-                if !label.is_empty() {
-                    labels.insert(provider.clone(), label);
+                skipped += number(source, "malformedRecords");
+                let provider = source_provider(source);
+                if source.get("refreshing") == Some(&Json::Bool(true)) {
+                    refreshing.insert(provider.clone());
                 }
                 if source.get("countsInTotals").and_then(Json::as_bool) == Some(false) {
                     let accounts = beside_accounts.entry(provider.clone()).or_default();
-                    for account in array(&source, "accounts") {
-                        let name = text(&account, "account");
+                    for account in list(source, "accounts") {
+                        let name = text(account, "account");
                         if name.is_empty() {
                             continue;
                         }
-                        accounts.entry(name).or_default().add(
-                            number(&account, "costUsd"),
-                            number(&account, "totalTokens"),
-                            number(&account, "requests"),
-                            0.0,
+                        *accounts.entry(name).or_default() += &Spent::known(
+                            number(account, "costUsd"),
+                            number(account, "totalTokens"),
+                            number(account, "requests"),
                         );
                     }
                     aside.insert(provider);
@@ -1113,57 +1381,32 @@ impl Usage {
                 }
                 // Distinct within a directory; buckets would count a
                 // session once a day.
-                let sessions = number(&source, "distinctSessions");
+                let sessions = number(source, "distinctSessions");
                 providers.entry(provider.clone()).or_default().sessions += sessions;
                 owned.insert(provider);
                 total.sessions += sessions;
             }
-            for bucket in array(&contribution.summary, "buckets") {
-                let provider = text(&bucket, "provider");
-                let totals = object(&bucket, "totals");
-                let cost = number(&bucket, "costUsd");
-                let used = tokens(&totals);
-                let records = number(&bucket, "records");
-                let unpriced = number(&bucket, "unpricedRecords");
+            for bucket in list(contribution.summary, "buckets") {
+                let provider = text(bucket, "provider");
                 if aside.contains(&provider) {
-                    beside
-                        .entry(provider)
-                        .or_default()
-                        .add(cost, used, records, unpriced);
+                    *beside.entry(provider).or_default() += &Spent::of(bucket);
                     continue;
                 }
                 if !owned.contains(&provider) {
                     continue;
                 }
-                let period = if hourly {
-                    text(&bucket, "hourStart")
-                } else {
-                    text(&bucket, "day")
-                };
-                total.add(cost, used, records, unpriced);
-                providers
-                    .entry(provider.clone())
-                    .or_default()
-                    .add(cost, used, records, unpriced);
-                models
-                    .entry((provider.clone(), text(&bucket, "model")))
-                    .or_default()
-                    .add(cost, used, records, unpriced);
-                periods
-                    .entry(period)
-                    .or_default()
-                    .add(cost, used, records, unpriced);
-                parts
-                    .entry(place_of(&bucket, &contribution.window, hourly))
-                    .or_default()
-                    .entry(provider)
-                    .or_default()
-                    .add(cost, used, records, unpriced);
-                cache_savings += number(&bucket, "cacheSavingsUsd");
-                cached += number(&totals, "cachedInputTokens");
-                uncached += number(&totals, "uncachedInputTokens");
-                creation += number(&totals, "cacheCreationTokens");
-                output += number(&totals, "outputTokens");
+                let spent = Spent::of(bucket);
+                let period = text(bucket, if hourly { "hourStart" } else { "day" });
+                let place = place_of(bucket, contribution.window, hourly);
+                let model = (provider.clone(), text(bucket, "model"));
+                total += &spent;
+                *providers.entry(provider.clone()).or_default() += &spent;
+                add_part(periods.entry(period).or_default(), &provider, &spent);
+                add_part(places.entry(place).or_default(), &provider, &spent);
+                if self.opened.as_ref() == Some(&model) {
+                    add_part(trend.entry(place).or_default(), &provider, &spent);
+                }
+                *models.entry(model).or_default() += &spent;
             }
         }
 
@@ -1171,50 +1414,48 @@ impl Usage {
             notices.push(skipped_notice(skipped));
         }
 
-        let mut provider_rows = Vec::new();
-        let mut listed: Vec<&str> = Vec::new();
-        // The transcript providers in their order, then any counting plugin.
-        let mut plugins: Vec<&str> = providers
-            .keys()
-            .map(String::as_str)
-            .filter(|id| USAGE_PROVIDERS.iter().all(|(known, _)| known != id))
-            .collect();
-        plugins.sort_unstable();
-        let order = USAGE_PROVIDERS.iter().map(|(id, _)| *id).chain(plugins);
-        for id in order {
-            let sum = providers.get(id).cloned().unwrap_or_default();
-            if sum.tokens <= 0.0 && sum.cost <= 0.0 {
-                continue;
-            }
-            listed.push(id);
-            let name = USAGE_PROVIDERS
-                .iter()
-                .find(|(known, _)| *known == id)
-                .map(|(_, name)| (*name).to_owned())
-                .or_else(|| labels.get(id).cloned())
-                .unwrap_or_else(|| id.to_owned());
-            provider_rows.push(json!({
-                "id": id,
-                "label": name,
-                "costUsd": sum.cost,
-                "totalTokens": sum.tokens,
-                "sessions": sum.sessions,
-            }));
-        }
         let by_tokens = self.metric == "tokens";
-        // The metric's biggest first, as the models are.
-        let biggest = |a: &Sum, b: &Sum| {
+        // The metric's biggest first; what is as big keeps its place.
+        let biggest = |a: &Spent, b: &Spent| {
             if by_tokens || a.cost == b.cost {
                 b.tokens.total_cmp(&a.tokens)
             } else {
                 b.cost.total_cmp(&a.cost)
             }
         };
+        // Whichever metric ranks them, the chart and the tables keep each
+        // provider in one place.
+        let mut series: Vec<&String> = providers
+            .iter()
+            .filter(|(_, sum)| sum.tokens > 0.0 || sum.cost > 0.0)
+            .map(|(id, _)| id)
+            .collect();
+        series.sort_by_key(|id| provider_place(id));
+        let mut ranked = series.clone();
+        ranked.sort_by(|a, b| biggest(&providers[*a], &providers[*b]));
+        let provider_rows: Vec<Json> = ranked
+            .iter()
+            .map(|id| {
+                let sum = &providers[*id];
+                json!({
+                    "id": id,
+                    "label": names[*id],
+                    "costUsd": sum.cost,
+                    "totalTokens": sum.tokens,
+                    "sessions": sum.sessions,
+                    "refreshing": refreshing.contains(*id),
+                })
+            })
+            .collect();
+        let series_rows: Vec<Json> = series
+            .iter()
+            .map(|id| json!({"id": id, "label": names[*id]}))
+            .collect();
         let beside_rows: Vec<Json> = beside
             .iter()
             .filter(|(_, sum)| sum.records > 0.0 || sum.tokens > 0.0)
             .map(|(id, sum)| {
-                let mut accounts: Vec<(&String, &Sum)> = beside_accounts
+                let mut accounts: Vec<(&String, &Spent)> = beside_accounts
                     .get(id)
                     .map(|accounts| {
                         accounts
@@ -1237,7 +1478,7 @@ impl Usage {
                     .collect();
                 json!({
                     "id": id,
-                    "label": labels.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    "label": names[id],
                     "costUsd": sum.cost,
                     "totalTokens": sum.tokens,
                     "requests": sum.records,
@@ -1245,47 +1486,111 @@ impl Usage {
                 })
             })
             .collect();
-        let mut model_list: Vec<((String, String), Sum)> = models.into_iter().collect();
+        let mut model_list: Vec<(&(String, String), &Spent)> = models.iter().collect();
         model_list.sort_by(|(_, a), (_, b)| biggest(a, b));
         let model_rows: Vec<Json> = model_list
             .iter()
             .map(|((provider, model), sum)| {
                 json!({
                     "provider": provider,
+                    "label": names[provider],
                     "model": model,
                     "costUsd": sum.cost,
                     "totalTokens": sum.tokens,
-                    "unpriced": sum.records > 0.0 && sum.unpriced >= sum.records,
+                    "unpriced": sum.unpriced_whole(),
+                    "unpricedTokens": sum.unpriced_tokens,
+                    "refreshing": refreshing.contains(provider),
                 })
             })
             .collect();
-        let zone = &self.zone;
-        let name = |period: &str| -> String {
-            if hourly {
-                instant(period)
-                    .map(|at| hour_name(at, zone))
-                    .unwrap_or_default()
-            } else {
-                day_of(period).map(month_day).unwrap_or_default()
-            }
+        let amounts = |parts: Option<&Parts>| -> (Vec<f64>, Vec<f64>) {
+            series
+                .iter()
+                .map(|id| parts.and_then(|p| p.get(*id)).copied().unwrap_or_default())
+                .unzip()
         };
         let period_rows: Vec<Json> = periods
             .iter()
             .rev()
-            .map(|(key, sum)| {
+            .map(|(key, parts)| {
+                let (cost, used) = amounts(Some(parts));
                 json!({
                     "key": key,
-                    "label": name(key),
-                    "costUsd": sum.cost,
-                    "totalTokens": sum.tokens,
+                    "label": self.period_name(key, hourly),
+                    "costUsd": cost.iter().sum::<f64>(),
+                    "totalTokens": used.iter().sum::<f64>(),
+                    "parts": {"costUsd": cost, "totalTokens": used},
                 })
             })
             .collect();
 
         // The chart: every period of the window the newest read was asked
         // over, the quiet ones too, with each listed provider's part of it.
-        let window = &current[0].window;
-        let mut charted: Vec<String> = Vec::new();
+        let charted = self.periods(current[0].window, hourly);
+        let chart_rows = chart(&charted, |place| amounts(places.get(&place)));
+        figures.model = self
+            .opened
+            .as_ref()
+            .and_then(|opened| Some((opened, models.get(opened)?)))
+            .map(|((provider, model), spent)| {
+                let rows = chart(&charted, |place| {
+                    let part = trend.get(&place).and_then(|parts| parts.get(provider));
+                    let (cost, used) = part.copied().unwrap_or_default();
+                    (vec![cost], vec![used])
+                });
+                json!({
+                    "provider": provider,
+                    "model": model,
+                    "costUsd": spent.cost,
+                    "totalTokens": spent.tokens,
+                    "unpriced": spent.unpriced_whole(),
+                    "unpricedTokens": spent.unpriced_tokens,
+                    "perMillionUsd": spent.per_million(),
+                    "cacheHitRate": (spent.input() > 0.0).then(|| spent.cached / spent.input()),
+                    "tokens": spent.token_types(),
+                    "reasoningTokens": spent.reasoning,
+                    "costs": spent.costs(),
+                    "chart": rows,
+                    "refreshing": refreshing.contains(provider),
+                })
+            })
+            .unwrap_or(Json::Null);
+        figures.summary = json!({
+            "costUsd": total.cost,
+            "totalTokens": total.tokens,
+            "sessions": total.sessions,
+            "unpricedShare": if total.tokens > 0.0 { total.unpriced_tokens / total.tokens } else { 0.0 },
+            "cacheSavingsUsd": total.savings,
+            "cachedInputTokens": total.cached,
+            "uncachedInputTokens": total.uncached,
+            "cacheCreationTokens": total.creation,
+            "outputTokens": total.output,
+            "costs": total.costs(),
+            "refreshing": series.iter().any(|id| refreshing.contains(*id)),
+            "providers": provider_rows,
+            "series": series_rows,
+            "beside": beside_rows,
+            "models": model_rows,
+            "periods": period_rows,
+            "chart": chart_rows,
+        });
+        figures
+    }
+
+    /// `Mar 10`, or the hour in the user's zone.
+    fn period_name(&self, key: &str, hourly: bool) -> String {
+        if hourly {
+            instant(key)
+                .map(|at| hour_name(at, &self.zone))
+                .unwrap_or_default()
+        } else {
+            day_of(key).map(month_day).unwrap_or_default()
+        }
+    }
+
+    /// Every period of `window`, oldest first.
+    fn periods(&self, window: &Json, hourly: bool) -> Vec<Period> {
+        let mut keys: Vec<String> = Vec::new();
         if hourly {
             if let (Some(since), Some(until)) = (
                 instant(&text(window, "sinceTime")),
@@ -1293,7 +1598,7 @@ impl Usage {
             ) {
                 let mut hour = since;
                 while hour < until {
-                    charted.push(iso(hour));
+                    keys.push(iso(hour));
                     hour += Duration::hours(1);
                 }
             }
@@ -1303,59 +1608,39 @@ impl Usage {
         ) {
             let mut day = since;
             while day <= until {
-                charted.push(day_text(day));
+                keys.push(day_text(day));
                 day += Duration::days(1);
             }
         }
         // An hour is read out against the day the window ends on
         // (formatRelativeHourShort).
-        let today = instant(&text(window, "untilTime")).map(|at| zone.at(at).date_naive());
-        let mut chart_rows = Vec::new();
-        for (place, period) in charted.iter().enumerate() {
-            let part = parts.get(&(place as i64));
-            let part_of = |id: &str| part.and_then(|p| p.get(id)).cloned().unwrap_or_default();
-            let cost: Vec<f64> = listed.iter().map(|id| part_of(id).cost).collect();
-            let used: Vec<f64> = listed.iter().map(|id| part_of(id).tokens).collect();
-            let label = name(period);
-            let mut heading = label.clone();
-            if hourly && let (Some(hour), Some(today)) = (instant(period), today) {
-                let hour = zone.at(hour);
-                heading = match (today - hour.date_naive()).num_days() {
-                    0 => format!("{label} today"),
-                    1 => format!("{label} yesterday"),
-                    _ => month_day_hour(hour),
-                };
-            }
-            chart_rows.push(json!({
-                "key": period,
-                "label": label,
-                "heading": heading,
-                "costUsd": cost,
-                "totalTokens": used,
-            }));
-        }
-        json!({
-            "costUsd": total.cost,
-            "totalTokens": total.tokens,
-            "sessions": total.sessions,
-            "unpricedShare": if total.records > 0.0 { total.unpriced / total.records } else { 0.0 },
-            "cacheSavingsUsd": cache_savings,
-            "cachedInputTokens": cached,
-            "uncachedInputTokens": uncached,
-            "cacheCreationTokens": creation,
-            "outputTokens": output,
-            "providers": provider_rows,
-            "beside": beside_rows,
-            "models": model_rows,
-            "periods": period_rows,
-            "chart": chart_rows,
-        })
+        let today = instant(&text(window, "untilTime")).map(|at| self.zone.at(at).date_naive());
+        keys.into_iter()
+            .map(|key| {
+                let label = self.period_name(&key, hourly);
+                let mut heading = label.clone();
+                if hourly && let (Some(hour), Some(today)) = (instant(&key), today) {
+                    let hour = self.zone.at(hour);
+                    heading = match (today - hour.date_naive()).num_days() {
+                        0 => format!("{label} today"),
+                        1 => format!("{label} yesterday"),
+                        _ => month_day_hour(hour),
+                    };
+                }
+                Period {
+                    key,
+                    label,
+                    heading,
+                }
+            })
+            .collect()
     }
 
     /// The followed environments' accounts, one per driver and email with the
     /// freshest read winning, pooled per driver and window. Remembers where
-    /// each account's banked reset credit is redeemed.
-    fn limits(&mut self, engine: &Engine) -> Json {
+    /// each account's banked reset credit is redeemed. With them, every
+    /// provider that has some, the hidden ones too.
+    fn limits(&mut self, engine: &Engine) -> (Json, Vec<(String, String)>) {
         let mut order: Vec<String> = Vec::new();
         let mut accounts: HashMap<String, Account> = HashMap::new();
         let mut notices: Vec<String> = Vec::new();
@@ -1422,9 +1707,13 @@ impl Usage {
                         .map(str::to_owned)
                         .unwrap_or_else(|| text(&provider, "instanceId"));
                 }
+                let hidden = self.hides(&driver);
                 let unavailable = object(&limits, "unavailable");
                 if !empty(&unavailable) {
                     if text(&unavailable, "reason") == "unsupported" {
+                        continue;
+                    }
+                    if hidden {
                         continue;
                     }
                     let message = text(&unavailable, "message");
@@ -1440,7 +1729,9 @@ impl Usage {
                 }
                 let windows = array(&limits, "windows");
                 if windows.is_empty() {
-                    notices.push(format!("{prefix}{name}: No limits reported."));
+                    if !hidden {
+                        notices.push(format!("{prefix}{name}: No limits reported."));
+                    }
                     continue;
                 }
                 let email = text(&object(&provider, "auth"), "email").to_lowercase();
@@ -1586,6 +1877,9 @@ impl Usage {
         }
         let mut pools = Vec::new();
         for driver in &drivers {
+            if self.hides(driver) {
+                continue;
+            }
             let mut window_keys: Vec<String> = Vec::new();
             let mut members: HashMap<String, Vec<Json>> = HashMap::new();
             let mut firsts: HashMap<String, Json> = HashMap::new();
@@ -1667,7 +1961,37 @@ impl Usage {
                 ));
             }
         }
-        json!({"pools": pools, "notices": notices})
+        let providers = drivers
+            .iter()
+            .map(|driver| {
+                let id = usage_provider(driver);
+                (id.to_owned(), usage_name(id))
+            })
+            .collect();
+        (json!({"pools": pools, "notices": notices}), providers)
+    }
+
+    /// Whether the user hid the provider a driver's usage counts under.
+    fn hides(&self, driver: &str) -> bool {
+        let id = usage_provider(driver);
+        self.hidden.iter().any(|hidden| hidden == id)
+    }
+
+    /// The providers the page can leave out, in their places: `found` has
+    /// something to show, and the hidden ones stay to be shown again.
+    fn filter(&self, mut found: Vec<(String, String)>) -> Vec<Json> {
+        for id in &self.hidden {
+            if !found.iter().any(|(known, _)| known == id) {
+                found.push((id.clone(), usage_name(id)));
+            }
+        }
+        found.sort_by_key(|(id, _)| provider_place(id));
+        found
+            .iter()
+            .map(
+                |(id, label)| json!({"id": id, "label": label, "shown": !self.hidden.contains(id)}),
+            )
+            .collect()
     }
 
     /// The account's banked reset credits, with what came of using them: a
@@ -1905,17 +2229,20 @@ impl Usage {
                 "status": status,
             }));
         }
-        let mut notices = Vec::new();
-        let merged = if self.open && !limits_shown {
-            self.summary(engine, &mut notices)
-        } else {
-            Json::Null
-        };
-        let limits = if self.open && limits_shown {
-            self.limits(engine)
-        } else {
-            json!({})
-        };
+        let (mut merged, mut model, mut notices) = (Json::Null, Json::Null, Vec::new());
+        let (mut limits, mut providers) = (json!({}), Vec::new());
+        if self.open && limits_shown {
+            (limits, providers) = self.limits(engine);
+        } else if self.open {
+            let figures = self.figures(engine);
+            merged = figures.summary.clone();
+            model = figures.model.clone();
+            notices = figures.notices.clone();
+            providers = figures.providers.clone();
+        }
+        let hidden_all =
+            !providers.is_empty() && providers.iter().all(|(id, _)| self.hidden.contains(id));
+        let shown_days = self.shown().0;
         // Why there is nothing to show, and what will show there and when.
         let (mut message, mut detail) = ("", "");
         if chosen.is_empty() {
@@ -1935,24 +2262,45 @@ impl Usage {
                 && array(&limits, "pools").is_empty()
                 && array(&limits, "notices").is_empty()
             {
-                message = "No provider on the selected environments reports subscription limits.";
-                detail = "Limits show here once a provider reports them.";
+                (message, detail) = if hidden_all {
+                    (
+                        "Every provider with limits is hidden.",
+                        "Show one to see what is left of its limits.",
+                    )
+                } else {
+                    (
+                        "No provider on the selected environments reports subscription limits.",
+                        "Limits show here once a provider reports them.",
+                    )
+                };
             }
         } else if merged.is_null() {
             if scanning {
                 message = "Reading session history…";
                 detail = "Cost and tokens show here as each one is read.";
             }
+        } else if array(&merged, "periods").is_empty() && hidden_all {
+            message = "Every provider with usage in this window is hidden.";
+            detail = "Show one to see its cost and tokens.";
         } else if array(&merged, "periods").is_empty() {
             message = "No activity in this window.";
-            detail = if self.window_days == 90 {
+            detail = if shown_days == 90 {
                 "Cost and tokens show here after an agent's next turn."
             } else {
                 "Pick a longer window, or wait for an agent's next turn."
             };
         }
         let now = self.zone.at((self.clock)());
-        let window_label = if self.window_days == 1 {
+        let waiting = if shown_days == self.window_days {
+            String::new()
+        } else {
+            format!(
+                "Reading the {}… The {} stay until then.",
+                window_words(self.window_days),
+                window_words(shown_days)
+            )
+        };
+        let window_label = if shown_days == 1 {
             format!(
                 "{} to {}",
                 month_day_hour(now - Duration::hours(24)),
@@ -1961,10 +2309,12 @@ impl Usage {
         } else {
             format!(
                 "{} to {}",
-                month_day(now.date_naive() - Duration::days(self.window_days - 1)),
+                month_day(now.date_naive() - Duration::days(shown_days - 1)),
                 month_day(now.date_naive())
             )
         };
+        let providers = self.filter(providers);
+        self.bridge.publish(engine, MODEL_KEY, model);
         self.bridge.publish(
             engine,
             KEY,
@@ -1973,6 +2323,9 @@ impl Usage {
                 "metric": self.metric,
                 "windowDays": self.window_days,
                 "windowLabel": window_label,
+                "shownDays": shown_days,
+                "waiting": waiting,
+                "providers": providers,
                 "environmentId": self.environment,
                 "environments": environments,
                 "scanning": !limits_shown && scanning,

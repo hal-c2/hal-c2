@@ -2373,7 +2373,11 @@ providers/usage.feature: A reset marked for removal can be undone before saving
 providers/usage.feature: An offline environment is marked not saved and can be retried
 providers/usage.feature: Environments still scanning are shown as they finish
 providers/usage.feature: Environments with different prices show the price as mixed
+providers/usage.feature: Model shares and order follow the selected metric
+providers/usage.feature: Provider summaries are ranked by the selected metric
+providers/usage.feature: Saved usage totals appear while history refreshes
 providers/usage.feature: Usage can be filtered by environment
+providers/usage.feature: Usage model details count the actual tokens of unpriced records
 providers/usage.feature: What a proxy handed out shows beside the totals, not in them
 providers/usage.feature: What each account a proxy pools used shows under it
 settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
@@ -3308,6 +3312,9 @@ settings/usage-limit-sources.feature: A hub's accounts are pooled into limits
 settings/usage-limit-sources.feature: A reset credit a hub also reports is spent through the hub
 settings/usage-limit-sources.feature: An account both a hub and this machine report counts once
 settings/usage.feature: A banked reset credit is spent once the user confirms
+settings/usage.feature: A cost estimate says what share of its window has no price
+settings/usage.feature: A provider that appears after the user filtered usage is shown
+settings/usage.feature: A provider this app does not know leaves the rest of usage shown
 settings/usage.feature: A provider whose limits could not be read is named
 settings/usage.feature: A refresh still under way keeps every provider on the chart
 settings/usage.feature: A reset credit that cannot be used says why [no rate-limit window is in use, Nothing to reset right now.]
@@ -3317,21 +3324,29 @@ settings/usage.feature: An environment on a newer usage format is left out and t
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
 settings/usage.feature: An hour the clocks repeat says which of the two it is
+settings/usage.feature: Cost breaks down by model
+settings/usage.feature: Cost breaks down by token type and speed
 settings/usage.feature: Each model shows its share of the cost
 settings/usage.feature: Leaving usage stops following limits
 settings/usage.feature: Limits are pooled per provider with one share per account
 settings/usage.feature: Limits offer no window to pick
+settings/usage.feature: Only the figures still being read are dimmed
 settings/usage.feature: Opening limits checks them at most every five minutes
 settings/usage.feature: Refreshing limits checks them even within five minutes
 settings/usage.feature: Refreshing usage fetches prices and reads it again
 settings/usage.feature: Skipped session records are reported once, with the total
+settings/usage.feature: Switching the period keeps the previous one on screen until the new one answers
+settings/usage.feature: The Usage page shows cached figures immediately while refreshing exact totals
 settings/usage.feature: The usage chart draws each provider and reads out a day on hover
 settings/usage.feature: The user reads usage over a window [cost, 24 hours]
 settings/usage.feature: The user reads usage over a window [cost, 90 days]
 settings/usage.feature: The user reads usage over a window [tokens, 7 days]
+settings/usage.feature: Usage breaks cost down by model and by day
+settings/usage.feature: Usage can be narrowed to the providers the user picks
 settings/usage.feature: Usage from several environments arrives as each finishes scanning
 settings/usage.feature: Usage of one environment leaves the others out
 settings/usage.feature: Usage remembers the view the user last chose
+settings/usage.feature: Usage shows one loading state until the first answer
 settings/usage.feature: Usage that could not be read can be read again
 settings/usage.feature: Without limits to show the page says so
 settings/usage.feature: Without limits to show the page says what will show there, and when

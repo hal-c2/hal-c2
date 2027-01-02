@@ -442,6 +442,10 @@ providers/usage.feature:Environments with different prices*
 providers/usage.feature:A reset marked for removal*
 providers/usage.feature:What a proxy handed out*
 providers/usage.feature:What each account a proxy pools*
+providers/usage.feature:Model shares and order follow the selected metric
+providers/usage.feature:Provider summaries are ranked by the selected metric
+providers/usage.feature:Usage model details count the actual tokens of unpriced records
+providers/usage.feature:Saved usage totals appear while history refreshes
 mc/platform/storage-layout.feature:The desktop app's home directory outranks*
 mc/platform/storage-layout.feature:The desktop app's control socket lives*
 mc/platform/storage-layout.feature:The desktop app on Windows keeps*
