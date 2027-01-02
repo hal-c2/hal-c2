@@ -119,7 +119,7 @@ defmodule HalC2.Acp.DisplayTest do
              %{"input" => "Command", "output" => ""},
              %{"input" => "make", "output" => ""},
              %{"fileName" => "File change"},
-             %{"toolName" => "tool", "output" => "", "input" => %{}},
+             %{"toolName" => "other", "output" => "", "input" => %{}},
              %{"toolName" => "New title", "output" => "new"},
              %{"toolName" => "tool"}
            ] =
@@ -127,6 +127,105 @@ defmodule HalC2.Acp.DisplayTest do
                items(ctx),
                &(&1["type"] in ~w(command_execution file_change dynamic_tool))
              )
+  end
+
+  # Review of hal-c2#4455: the title was told from the label by comparing them.
+  test "a title taken back leaves the name a call has from elsewhere", %{ctx: ctx} do
+    Mc.ensure(HalC2.Mcp)
+    Acp.control(ctx, "acme", %{"generation" => 2, "mcpHttp" => true})
+    call = fn id, kind, more -> tool(Map.merge(%{toolCallId: id, kind: kind}, more)) end
+    take_back = &change(toolCallId: &1, title: nil)
+    make = %{"command" => "make"}
+    place = [%{"path" => "a.ex"}]
+
+    ctx =
+      run(ctx, [
+        call.("own", "other", %{title: "mcp__hal-c2__preview_open"}),
+        take_back.("own"),
+        # As its input and its file name them.
+        call.("input", "execute", %{title: "make", rawInput: make}),
+        take_back.("input"),
+        call.("file", "edit", %{title: "a.ex", locations: place}),
+        take_back.("file"),
+        # Named so only later, by the very words of the title.
+        call.("late input", "execute", %{title: "make"}),
+        change(toolCallId: "late input", rawInput: make),
+        take_back.("late input"),
+        call.("late file", "edit", %{title: "a.ex"}),
+        change(toolCallId: "late file", locations: place),
+        take_back.("late file"),
+        # By the title alone: a part of it, or one that a later title did not replace.
+        call.("quoted", "execute", %{title: "Run `npm test`"}),
+        take_back.("quoted"),
+        call.("retitled", "execute", %{title: "Old"}),
+        change(toolCallId: "retitled", title: "Better"),
+        take_back.("retitled")
+      ])
+
+    names =
+      for %{"type" => type} = item <- items(ctx),
+          type in ~w(command_execution file_change dynamic_tool),
+          do: item["toolName"] || item["input"] || item["fileName"]
+
+    assert names ==
+             ~w(hal-c2.preview_open make a.ex make a.ex) ++ ["Command", "Command"]
+  end
+
+  # Review of hal-c2#4455: a client asks for the output again only when its size changes.
+  test "a running command that takes back its output says it has printed nothing", %{ctx: ctx} do
+    Acp.control(ctx, "acme", %{"generation" => 2})
+    printed = pipe(ctx, "printed")
+
+    script = [
+      create("t", "echo old; echo > #{printed}; exec sleep 60"),
+      show("make", "t"),
+      %{"hear" => printed}
+    ]
+
+    ctx = hold(ctx, script)
+
+    Acp.await_stream(thread(ctx), fn _ -> (command(ctx, "make")["outputSize"] || 0) > 0 end)
+
+    hear(ctx, %{
+      "update" => %{
+        :cleared => ["content"],
+        "sessionUpdate" => "tool_call_update",
+        "toolCallId" => "make",
+        "content" => []
+      }
+    })
+
+    cleared = command(ctx, "make")
+    assert %{"status" => "running", "output" => ""} = cleared
+    refute Map.has_key?(cleared, "outputSize")
+    assert HalC2.Orchestration.CommandTail.get(thread(ctx), cleared["id"]) == nil
+    interrupt(ctx)
+  end
+
+  # Review of hal-c2#4455.
+  test "a subagent's call that has no output gains none by taking its content back", %{ctx: ctx} do
+    ctx = registry_agent(ctx, "devin")
+    Acp.control(ctx, "acme", %{"generation" => 2})
+    started = %{"cognition.ai/subagent_started" => %{"agentId" => "helper", "task" => "Look"}}
+    spawn = tool(toolCallId: "spawn", title: "Tool", status: "completed", _meta: started)
+
+    calls =
+      for kind <- ~w(edit search fetch execute other), step <- [&tool/1, &change/1] do
+        fields = [toolCallId: kind, title: kind, kind: kind, status: "in_progress", content: nil]
+        Map.put(step.(fields), "session", "helper")
+      end
+
+    ctx = run(ctx, [spawn | calls])
+    [%{"childThreadId" => child}] = HalC2.StreamState.list(Acp.stream(thread(ctx)), "subagent")
+    items = child |> Acp.stream() |> HalC2.StreamState.list("turn-item")
+
+    for type <- ~w(file_change file_search web_search) do
+      assert [item] = Enum.filter(items, &(&1["type"] == type))
+      refute Map.has_key?(item, "output")
+    end
+
+    for type <- ~w(command_execution dynamic_tool),
+        do: assert([%{"output" => ""}] = Enum.filter(items, &(&1["type"] == type)))
   end
 
   test "a subagent's call that takes back its title and content shows neither", %{ctx: ctx} do

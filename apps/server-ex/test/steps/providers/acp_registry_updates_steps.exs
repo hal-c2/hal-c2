@@ -95,7 +95,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryUpdates do
     assert Enum.map(context.tools, & &1["status"]) == ["running", "completed"]
 
     for tool <- context.tools do
-      assert {tool["toolName"], tool["output"]} == {"tool", ""}
+      assert {tool["toolName"], tool["output"]} == {"other", ""}
       refute JSON.encode!(tool) =~ ~r/old title|old content/i
       # What it did not take back stays.
       assert tool["input"] == @lookup["rawInput"]

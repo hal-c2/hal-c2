@@ -50,6 +50,15 @@ defmodule HalC2.Acp.KiroTest do
                Enum.filter(items(ctx), &(&1["type"] == "compaction"))
     end
 
+    test "is asked to however the command is written", %{ctx: ctx} do
+      ctx = compact(ctx, %{"kiro" => @able}, " /COMPACT ")
+      assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(ctx), 2)
+      assert [_] = Acp.requests(ctx, "acme", "_kiro/session/compact")
+
+      assert [%{"title" => "Context compacted"}] =
+               Enum.filter(items(ctx), &(&1["type"] == "compaction"))
+    end
+
     test "and does not, fails the turn", %{ctx: ctx} do
       ctx = compact(ctx, %{"kiro" => @able, "kiroAnswer" => %{"success" => false}})
       assert [_, %{"status" => "failed"}] = Acp.await_runs(thread(ctx), 2)
@@ -58,8 +67,8 @@ defmodule HalC2.Acp.KiroTest do
     end
   end
 
-  defp compact(ctx, control) do
+  defp compact(ctx, control, text \\ "/compact") do
     Acp.control(ctx, "acme", control)
-    ctx |> run([]) |> Acp.follow_up("Acme", "/compact")
+    ctx |> run([]) |> Acp.follow_up("Acme", text)
   end
 end

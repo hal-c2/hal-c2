@@ -37,7 +37,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Compact,
+    ContinuationRetry,
+    Entities,
+    Handoff,
+    NativeSubagent
+  }
+
   alias HalC2.Orchestration.{FileDiff, ToolImages, TurnWriter}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
@@ -60,6 +69,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
   @mcp_requests ~w(mcp/connect _mcp/connect mcp/message _mcp/message
                    mcp/disconnect _mcp/disconnect)
+
+  # The field of a tool call's item that its title may name.
+  @labels %{tool: "toolName", command: "input", file: "fileName"}
 
   # The turn's request in place of a prompt, for a Kiro told to compact (`HalC2.Acp.Kiro`).
   @kiro_compact Kiro.compact_method()
@@ -2454,20 +2466,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   # provider that cannot compact. Which Kiro this is, only its launch tells.
   defp can_compact(state, turn) do
     if kiro_compacts?(state, turn) and not Kiro.compacts?(state.capabilities),
-      do: {:refused, compact_refusal(turn), state},
+      do: {:refused, Compact.unsupported(message(turn), []), state},
       else: :ok
   end
 
   defp kiro_compacts?(state, turn),
     do:
       registry?(%{state | turn: turn}) and Kiro.agent?(state.agent_id, state.capabilities) and
-        compact_refusal(turn) != nil
+        compact?(turn)
 
-  # How a bare `/compact` fails on a provider that cannot compact; nil for any other message.
-  defp compact_refusal(turn) do
-    message = %{"text" => turn.text, "attachments" => Map.get(turn, :attachments, [])}
-    HalC2.Orchestration.Compact.unsupported(message, [])
-  end
+  # Whether the turn's message is `/compact` alone.
+  defp compact?(turn), do: Compact.bare(message(turn)) == "/compact"
+
+  defp message(turn),
+    do: %{"text" => turn.text, "attachments" => Map.get(turn, :attachments, [])}
 
   # The agent the turn was to go on with can turn out to have ended at any call that leads
   # to the prompt. Nothing was sent, so the turn starts once more, on a new agent; one
@@ -4434,7 +4446,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        when is_map_key(items, id) do
     %{kind: kind, id: item_id} = item = items[id]
     content? = "content" in fields and kind in [:tool, :command]
-    title = if "title" in fields, do: item[:title]
+    # What HAL-C2 calls a tool of its own is not the agent's to take back.
+    untitled = if "title" in fields and item[:own] != true, do: item[:untitled]
 
     if content? and kind == :command,
       do: Orchestration.CommandTail.delete(state.thread_id, item_id)
@@ -4443,16 +4456,19 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         Orchestration.upsert(stream, "turn-item", item_id, fn entity ->
           entity
-          |> then(&if(content?, do: Map.put(&1, "output", ""), else: &1))
+          # With its size, which is all a running command's item says of what it printed.
+          |> then(
+            &if(content?, do: &1 |> Map.put("output", "") |> Map.delete("outputSize"), else: &1)
+          )
           |> then(
             &if(kind == :tool and "rawInput" in fields, do: Map.put(&1, "input", %{}), else: &1)
           )
-          |> untitled(title)
+          |> then(&if(untitled, do: Map.put(&1, @labels[kind], untitled), else: &1))
         end)
       ]
     end)
 
-    item = if "title" in fields, do: Map.delete(item, :title), else: item
+    item = if untitled, do: Map.delete(item, :title), else: item
     item = if "content" in fields, do: Map.drop(item, [:progress, :blocks]), else: item
     item = if kind == :tool and "rawInput" in fields, do: Map.put(item, "input", %{}), else: item
     state = %{state | items: Map.put(items, id, item)}
@@ -4464,18 +4480,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp cleared(state, _update), do: state
-
-  # As `tool_kind/1` names a call without a title.
-  defp untitled(entity, nil), do: entity
-
-  defp untitled(entity, title) do
-    case entity do
-      %{"toolName" => ^title} -> Map.put(entity, "toolName", "tool")
-      %{"type" => "command_execution", "input" => ^title} -> Map.put(entity, "input", "Command")
-      %{"fileName" => ^title} -> Map.put(entity, "fileName", "File change")
-      _ -> entity
-    end
-  end
 
   # A registry agent's call of one of HAL-C2's own tools, under the name every provider's
   # is shown with. Only an agent that was given the tools can call them. `:own` is an atom,
@@ -4909,7 +4913,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
-      |> entitled(id, call)
+      # A call announced again shows nothing new.
+      |> then(&if(is_map_key(state.items, id), do: &1, else: labelled(&1, id, call, true)))
       |> owned(id, call)
       |> place_edit(call)
       |> note_changes(id, call)
@@ -4934,11 +4939,33 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # The title a call came with, which it may take back (`cleared/2`).
-  defp entitled(state, id, %{"title" => title}) when is_binary(title),
-    do: put_in(state.items[id][:title], title)
+  # Keeps how a `new?` call reads without its title (`:untitled`), which is what it reads
+  # again once it takes that back (`cleared/2`). A command and a file change are known by
+  # what they run and change, from when a call first says so: no title names those, and
+  # they have none. Nor has a call an earlier MC took, whose title stays.
+  defp labelled(state, id, call, new?) do
+    case state.items[id] do
+      %{kind: kind} = item when is_map_key(@labels, kind) ->
+        cond do
+          named_by_itself?(kind, call) -> put_in(state.items[id], Map.delete(item, :untitled))
+          new? -> put_in(state.items[id][:untitled], untitled(kind, call))
+          true -> state
+        end
 
-  defp entitled(state, _id, _call), do: state
+      _ ->
+        state
+    end
+  end
+
+  defp named_by_itself?(:command, call),
+    do: non_empty(command_text(call["rawInput"] || %{}, nil), nil) != nil
+
+  defp named_by_itself?(:file, %{"locations" => [%{"path" => path} | _]}), do: is_binary(path)
+  defp named_by_itself?(_kind, _call), do: false
+
+  defp untitled(:command, _call), do: "Command"
+  defp untitled(:file, _call), do: "File change"
+  defp untitled(:tool, call), do: non_empty(call["kind"], "tool")
 
   # Known before anything of the call is kept: how much of its result is depends on it.
   # An agent may name the tool only in an update.
@@ -5191,10 +5218,11 @@ defmodule HalC2.Acp.ThreadRuntime do
           (fn {kind, fields} -> ensure_item(flush(next_segment(state, id)), id, kind, fields) end).(
             tool_shape(call, state)
           )
-          |> entitled(id, call)
+          |> labelled(id, call, true)
 
     state =
       state
+      |> labelled(id, call, false)
       |> owned(id, call)
       |> place_edit(call)
       |> note_changes(id, call)
@@ -5679,7 +5707,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
     call = calls |> Map.get(call_id, %{}) |> Map.drop(cleared) |> Map.merge(changed)
     {type, status, fields} = child_item(call, state)
-    fields = if "content" in cleared, do: Map.put_new(fields, "output", ""), else: fields
+
+    fields =
+      if "content" in cleared and type in ["dynamic_tool", "command_execution"],
+        do: Map.put_new(fields, "output", ""),
+        else: fields
 
     status =
       if Map.get(entry, :done, false) and NativeSubagent.cut_short?(sub, native),
@@ -7945,8 +7977,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     turn = state.turn
 
     cond do
-      turn == nil or String.trim(turn.text || "") != "/compact" or
-          Map.get(turn, :attachments, []) != [] ->
+      turn == nil or not compact?(turn) ->
         state
 
       Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] or kiro_compacts?(state, turn) ->
