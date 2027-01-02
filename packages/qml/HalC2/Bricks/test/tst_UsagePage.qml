@@ -14,6 +14,9 @@ Item {
     width: 900
     height: 2400
 
+    // The fake shell of tests/imports: the app's own has no dispatchedActions.
+    readonly property var fake: Shell
+
     UsageFixture {
         id: fixture
     }
@@ -39,7 +42,7 @@ Item {
         function init() {
             page.touch = false;
             page.breakdown = "model";
-            Shell.dispatchedActions = [];
+            test.fake.dispatchedActions = [];
             show(fixture.usage("cost"));
         }
 
@@ -132,7 +135,7 @@ Item {
             const row = all(page, "usageModelRow", [])[0];
             const button = findChild(row, "usageModelButton");
             mouseClick(button);
-            const [asked] = Shell.dispatchedActions.slice(-1);
+            const [asked] = test.fake.dispatchedActions.slice(-1);
             compare(asked.action, "usage.model");
             compare(asked.payload.model, "opus");
             const usage = Shell.state.usage;
@@ -155,7 +158,7 @@ Item {
             shows(row, "The cost of each token type and speed is not counted.");
             verify(!texts(row).some(line => line.includes("$")), texts(row).join(" | "));
             mouseClick(findChild(row, "usageSetPrice"));
-            const asked = Shell.dispatchedActions.slice(-2);
+            const asked = test.fake.dispatchedActions.slice(-2);
             compare(asked.map(each => each.action), ["usagePrices.open", "usagePrices.add"]);
             compare(asked[1].payload.model, "mystery-3");
             // The table of prices needs a wide window.
@@ -167,7 +170,7 @@ Item {
             const codex = findChild(page, "usageProvider_codex");
             verify(codex.Accessible.checked);
             mouseClick(codex);
-            const [asked] = Shell.dispatchedActions.slice(-1);
+            const [asked] = test.fake.dispatchedActions.slice(-1);
             compare(asked.action, "usage.provider");
             compare(asked.payload.id, "codex");
             const usage = fixture.usage("cost");
