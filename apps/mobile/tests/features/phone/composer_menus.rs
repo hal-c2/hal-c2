@@ -306,12 +306,12 @@ fn register_choices(steps: &mut Steps) {
                             engine
                                 .to_js_string(&engine.read_by_name(item, "text"))
                                 .to_string()
-                                .contains("40%")
+                                .contains("60% left")
                         })
                         .is_some()
                 })
             },
-            |w| format!("40% of the limit; the screen says: {}", screen_texts(w)),
+            |w| format!("60% of the limit left; the screen says: {}", screen_texts(w)),
         )?;
         let sent = commands_of(world, "message.dispatch")?;
         expect!(sent.is_empty(), "the MC was sent {}", show(&json!(sent)));

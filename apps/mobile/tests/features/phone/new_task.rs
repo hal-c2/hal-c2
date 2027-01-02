@@ -297,9 +297,12 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the task cannot be started yet", |world, _, _| {
-        // A touch where Send is, whether or not it takes one.
+        // Send takes no touch, or one that starts nothing more.
         let before = launch_calls(world).len();
-        world.touch("primaryAction")?;
+        let button = world.item("primaryAction")?;
+        if world.flag(button, "enabled") {
+            world.touch_item(button)?;
+        }
         world.sync()?;
         let asked = launch_calls(world).len();
         expect!(asked == before, "{} more launches", asked - before);
