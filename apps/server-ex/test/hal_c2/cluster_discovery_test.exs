@@ -48,4 +48,8 @@ defmodule HalC2.ClusterDiscoveryTest do
       assert Epmd.lookup(host) == {{10, 0, 0, 1}, port}
     end
   end
+
+  test "an upgrade replaces an attempt fun of the old code with the default" do
+    assert {:ok, %{attempt: nil}} = Discovery.code_change(nil, %{attempt: fn _ -> %{} end}, [])
+  end
 end

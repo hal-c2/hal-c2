@@ -33,6 +33,8 @@ pub struct Repo {
     pub default_branch: String,
     /// "origin/main", listed after the local branches.
     pub remotes: Vec<String>,
+    /// The top folder of the checkout each branch is out in.
+    pub worktrees: BTreeMap<String, String>,
 }
 
 /// The MC's checkouts, by folder: `vcs` status frames, `vcs.listRefs` (the
@@ -92,8 +94,12 @@ fn ordered_refs(repo: &Repo, query: &str, matching_remotes: bool) -> Vec<Value> 
         .into_iter()
         .filter(|name| matches(name))
         .map(|name| {
-            json!({"name": name, "current": *name == repo.current,
-                   "isDefault": *name == repo.default_branch, "isRemote": false})
+            let mut row = json!({"name": name, "current": *name == repo.current,
+                   "isDefault": *name == repo.default_branch, "isRemote": false});
+            if let Some(path) = repo.worktrees.get(name) {
+                row["worktreePath"] = json!(path);
+            }
+            row
         })
         .collect();
     for name in &repo.remotes {
@@ -267,7 +273,7 @@ fn git_repo(world: &mut World, project: &str, branches: &[&str], current: &str, 
             branches: branches.iter().map(|b| (*b).to_owned()).collect(),
             current: current.to_owned(),
             default_branch: default.to_owned(),
-            remotes: Vec::new(),
+            ..Repo::default()
         },
     );
 }
@@ -513,7 +519,7 @@ pub fn fake_git_repo(
             branches: branches.iter().map(|b| (*b).to_owned()).collect(),
             current: current.to_owned(),
             default_branch: default_branch.to_owned(),
-            remotes: Vec::new(),
+            ..Repo::default()
         },
     );
     send_status(&mut world.mc, cwd);

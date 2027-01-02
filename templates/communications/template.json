@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "id": "communications",
+  "name": "Communications Hub",
+  "version": "1.0.0",
+  "description": "Real-time team messaging, channels, direct messages, threads, presence, and notifications powered by Elixir/OTP, Ash, and Ljós / ljos-web.",
+  "category": "communications",
+  "tags": ["elixir", "otp", "ash", "pubsub", "ljos", "ljos-web", "chat", "messaging"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir/OTP + Ash + Ljós / ljos-web",
+    "runtime": "Elixir 1.20 / OTP 29, Rust & Node 24",
+    "framework": "Ash Framework + OTP PubSub & Presence",
+    "ui": "Ljós UI / ljos-web + Ljos.Components",
+    "libraries": ["ash", "phoenix_pubsub", "ljos-components", "ljos-web"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "node": "24",
+      "pnpm": "latest",
+      "rust": "stable"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix format --check-formatted && mix test",
+      "test": "mix test",
+      "dev": "mix run --no-halt"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a real-time Communications application on Elixir/OTP, Ash Framework, and Ljós / `ljos-web`. Leverage OTP's strengths: supervised room/channel processes, PubSub fan-out, Presence tracking, ordered message delivery with cursor-based pagination, unread read-receipts, and strict Ash authorization policies for private channels and direct messages. Keep `mise run check` green at every step.",
+    "promptPlaceholder": "Describe the messaging or communications app you want (channels, DMs, inbox, roles, integrations)...",
+    "promptHint": "Describe who is communicating (a team, family, customers, community) and what features matter most (channels, threads, search, file sharing).",
+    "examplePrompts": [
+      "A private team workspace with topic channels, threaded replies, emoji reactions, unread badges, and full-text search",
+      "A customer support shared inbox that routes incoming messages to agents with internal notes and canned replies",
+      "A family and friends messaging app with group chats, shared photo albums, and scheduled reminders"
+    ]
+  },
+  "options": [
+    {
+      "key": "surface",
+      "label": "App surface",
+      "description": "Target native desktop, browser web app, or both.",
+      "type": "choice",
+      "choices": [
+        { "value": "both", "label": "Desktop & Web (Ljós + ljos-web)" },
+        { "value": "web", "label": "Web only (ljos-web)" },
+        { "value": "desktop", "label": "Desktop only (Ljós UI)" }
+      ],
+      "default": "both"
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider subscription",
+      "description": "Select a cloud provider you use to include tailored real-time WebSocket hosting, OTP clustering, and file-attachment storage instructions.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "None (run locally / LAN)",
+          "description": "Run locally or on a private local network without cloud accounts.",
+          "instructions": "Run locally or on a private LAN with zero cloud prerequisites. Store attachments under a configurable local data directory."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Multi-region Elixir/OTP clustering with built-in WebSockets and Fly Postgres.",
+          "instructions": "Target **Fly.io**: include `Dockerfile` + `fly.toml` with WebSocket support, configure `libcluster` (`Cluster.Strategy.DNSPoll` on `<app>.internal`) so Phoenix PubSub & Presence fan out seamlessly across regions, and add `mise run deploy`.",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Deploy on ECS Fargate behind ALB (WebSockets) with RDS and S3 attachments.",
+          "instructions": "Target **AWS**: deploy Elixir release on **ECS Fargate** behind an ALB configured for long-lived WebSocket connections, use **Amazon S3** presigned URLs for chat attachments, **Amazon RDS (PostgreSQL)** for message history, and **AWS Secrets Manager**.",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Deploy on Cloud Run (WebSockets enabled) with Cloud SQL and GCS attachments.",
+          "instructions": "Target **Google Cloud (GCP)**: deploy Elixir release on **Cloud Run** (HTTP/1 WebSocket timeout configured), store chat attachments in **Google Cloud Storage** via signed URLs, and persist messages in **Cloud SQL (PostgreSQL)**."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Deploy on Azure Container Apps with Azure PostgreSQL and Blob Storage.",
+          "instructions": "Target **Microsoft Azure**: deploy on **Azure Container Apps** with WebSocket ingress enabled, **Azure Blob Storage** (SAS URLs) for chat attachments, **Azure Database for PostgreSQL**, and **Azure Key Vault**."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "Low-latency VPS hosting with Caddy WebSocket proxy and Object Storage.",
+          "instructions": "Target **Hetzner Cloud**: include `Dockerfile` + `compose.prod.yml` with **Caddy** (automatic TLS + WebSocket upgrade), PostgreSQL, and **Hetzner Object Storage** for message attachments.",
+          "miseTools": { "hcloud": "latest" }
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare",
+          "description": "Store chat attachments in R2 (zero egress) and proxy WebSockets via Cloudflare Tunnel.",
+          "instructions": "Target **Cloudflare** alongside the Elixir server: use **Cloudflare R2** presigned URLs for zero-egress media/file sharing and **Cloudflare Tunnel** (with WebSocket passthrough) to expose the server safely."
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}

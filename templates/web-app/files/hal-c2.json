@@ -1,0 +1,21 @@
+{
+  "scripts": [
+    {
+      "name": "Setup Environment",
+      "command": "mise trust && mise run setup",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Start Web App",
+      "command": "mise run dev",
+      "icon": "play"
+    },
+    {
+      "name": "Check & Test",
+      "command": "mise run check",
+      "icon": "test"
+    }
+  ]
+}

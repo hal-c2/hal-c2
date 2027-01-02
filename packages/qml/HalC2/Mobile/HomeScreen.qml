@@ -23,12 +23,15 @@ ColumnLayout {
 
     function showMore() {
         more.ask([
+            { id: "newFromTemplate", label: qsTr("New app from template"), icon: "sparkles" },
             { id: "environment", label: qsTr("Environment"), icon: "monitor" },
             { id: "usage", label: qsTr("Usage"), icon: "chart-no-axes-column" },
             { id: "settings", label: qsTr("Settings"), icon: "settings" },
             { id: "addProject", label: qsTr("Add project"), icon: "folder-plus" }
         ], choice => {
-            if (choice === "environment")
+            if (choice === "newFromTemplate")
+                Shell.dispatch("templates.open", {});
+            else if (choice === "environment")
                 Shell.dispatch("settings.navigate", { to: "/settings/pairing" });
             else if (choice === "usage")
                 Shell.dispatch("usage.open");
@@ -84,6 +87,10 @@ ColumnLayout {
 
     AddProjectDialog {
         id: addProjectDialog
+    }
+
+    MobileAppTemplatesDialog {
+        id: appTemplatesDialog
     }
 
     SpaceSheet {

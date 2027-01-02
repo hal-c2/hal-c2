@@ -12,6 +12,8 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
   session's own file or cannot be read leaves the turn as Antigravity answered it.
   """
 
+  require Logger
+
   alias Exqlite.Sqlite3
   alias HalC2.Acp.Antigravity
 
@@ -25,6 +27,13 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
   # The ways the runtimes write a refused request, the last without the status's name.
   @api_error ~r/Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s
   @coded_error ~r/(?:(?<![A-Z_])([A-Z_]+)|request failed) \(code (\d{3})\): (\P{Cc}+)/u
+
+  # An executor Antigravity could not construct (its MCP load failed, #4457): the one
+  # line up to the stack that follows it, told in its own words rather than ours.
+  @executor_error ~r/(?:failed to construct executor: \P{Cc}+|MCP load failed\P{Cc}+)/u
+  # Its checkpoint validation found no channel for a checkpoint this conversation
+  # holds, so the invocation never started.
+  @checkpoint_lost "could not find doneCh for checkpoint"
 
   # Details come as a Go map (`reason:QUOTA_EXHAUSTED`) or as JSON (`"reason": "QUOTA_…"`).
   @quota ~r/\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/
@@ -116,6 +125,40 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
         }
 
       {nil, _} ->
+        own_error(text)
+    end
+  end
+
+  # An error of Antigravity's own making, told as far as it can be: a checkpoint it
+  # lost track of by name, an executor it could not construct in its words, and
+  # anything else only in the log.
+  defp own_error(text) do
+    cond do
+      text =~ @checkpoint_lost ->
+        %{
+          "class" => "provider_error",
+          "message" =>
+            "Antigravity lost track of this conversation's checkpoint and stopped " <>
+              "the turn. That conversation can no longer run, so the next message " <>
+              "starts a new conversation handed this thread's history.",
+          "code" => "checkpoint_lost",
+          "retryable" => nil
+        }
+
+      detail = executor_error(text) ->
+        %{
+          "class" => "provider_error",
+          "message" => "Antigravity stopped this turn because of an error: #{detail}",
+          "code" => nil,
+          "retryable" => nil
+        }
+
+      true ->
+        Logger.warning(
+          "Antigravity stopped a turn with an error HAL-C2 does not recognise: " <>
+            excerpt(text)
+        )
+
         %{
           "class" => "provider_error",
           "message" => "Antigravity stopped this turn because of an error.",
@@ -123,6 +166,30 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
           "retryable" => nil
         }
     end
+  end
+
+  defp executor_error(text) do
+    with [detail] <- Regex.run(@executor_error, text),
+         detail =
+           detail
+           |> String.trim()
+           |> String.trim_trailing("�")
+           |> HalC2.Acp.Stderr.redact()
+           |> HalC2.Redact.text(),
+         true <- detail != "",
+         do: String.slice(detail, 0, 500),
+         else: (_ -> nil)
+  end
+
+  # A short printable lead of `text`, for the log line a generic message cannot carry:
+  # redacted before it is cut, as redaction can change its length.
+  defp excerpt(text) do
+    text
+    |> String.replace(~r/\p{Cc}+/u, " ")
+    |> HalC2.Acp.Stderr.redact()
+    |> HalC2.Redact.text()
+    |> String.trim()
+    |> String.slice(0, 500)
   end
 
   defp limit(message, error, text, now_ms) do

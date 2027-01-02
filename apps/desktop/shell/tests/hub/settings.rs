@@ -4,6 +4,7 @@
 //! features/settings/saving-settings.feature).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -240,6 +241,75 @@ fn a_stale_save_is_edited_again_over_what_the_other_editor_saved() {
     );
     assert_eq!(settings.value("wordWrap"), Some(json!(false)));
     assert!(toasts(&hub).is_empty());
+}
+
+/// Two choices of one setting, and another client's save between them: the
+/// first, tried again, does not come after the second (#4329).
+#[test]
+fn a_setting_changed_twice_keeps_the_second_choice() {
+    let hub = Hub::new();
+    let settings = Settings::of(&hub.engine);
+    load(&hub, json!({}), 1);
+    settings.write(&hub.engine, "timestampFormat", json!("12-hour"));
+    answer_on(&hub, "env-1", WRITE, Err(stale()));
+    settings.write(&hub.engine, "timestampFormat", json!("24-hour"));
+    // The second waits: only the first's save is under way.
+    assert_eq!(count(&hub, WRITE), 1);
+    answer_on(
+        &hub,
+        "env-1",
+        READ,
+        Ok(json!({"settings": {"wordWrap": false}, "version": 2})),
+    );
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 3})));
+    assert_eq!(
+        last(&hub, "env-1", WRITE),
+        json!({"settings": {"wordWrap": false, "timestampFormat": "24-hour"}, "version": 3})
+    );
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 4})));
+    assert_eq!(settings.value("timestampFormat"), Some(json!("24-hour")));
+    assert!(hub.mc.pending(WRITE).is_none());
+    assert!(toasts(&hub).is_empty());
+}
+
+/// Changed and changed back before the first save is answered: the second is
+/// a change too, although the settings read last already hold its value.
+#[test]
+fn a_setting_changed_back_while_it_saves_is_saved_back() {
+    let hub = Hub::new();
+    let settings = Settings::of(&hub.engine);
+    load(&hub, json!({"wordWrap": false}), 1);
+    settings.write(&hub.engine, "wordWrap", json!(true));
+    settings.write(&hub.engine, "wordWrap", json!(false));
+    let saved = last(&hub, "env-1", WRITE)["settings"].clone();
+    // The MC tells every client of the save, then answers it.
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        "env-1",
+        json!({"t": "config.settings", "settings": saved}),
+    );
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+    assert_eq!(
+        last(&hub, "env-1", WRITE),
+        json!({"settings": {"wordWrap": false}, "version": 2})
+    );
+}
+
+#[test]
+fn a_change_waiting_behind_a_refused_save_is_saved() {
+    let hub = Hub::new();
+    let settings = Settings::of(&hub.engine);
+    load(&hub, json!({}), 1);
+    settings.write(&hub.engine, "timestampFormat", json!("12-hour"));
+    settings.write(&hub.engine, "timestampFormat", json!("24-hour"));
+    answer_on(&hub, "env-1", WRITE, Err(McError::new("Disk full.")));
+    assert_eq!(
+        last(&hub, "env-1", WRITE),
+        json!({"settings": {"timestampFormat": "24-hour"}, "version": 1})
+    );
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+    assert_eq!(settings.value("timestampFormat"), Some(json!("24-hour")));
 }
 
 #[test]
@@ -927,6 +997,10 @@ fn a_project_change_is_saved_as_an_override_and_a_reset_inherits_again() {
         last(&hub, "env-2", WRITE)["settings"],
         json!({"projectSettingsOverrides": {"p9": {"responseStreamingMode": "paragraph"}}})
     );
+    // The reset saves once the change before it has.
+    for environment in ["env-1", "env-2"] {
+        answer_on(&hub, environment, WRITE, Ok(json!({"version": 2})));
+    }
     settings.reset(&hub.engine, "responseStreamingMode");
     answer_on(
         &hub,
@@ -984,9 +1058,12 @@ enum Op {
     Elsewhere(u8, u8),
     /// This shell changes a key.
     Change(u8, u8),
-    /// The MC answers the oldest unanswered read or write.
-    AnswerRead,
-    AnswerWrite,
+    /// The MC answers the oldest or the newest unanswered read or write: it
+    /// works on several calls at once.
+    AnswerRead(bool),
+    AnswerWrite(bool),
+    /// The MC fails the oldest unanswered write.
+    Refuse,
     /// A device preference.
     Device(u8),
     /// This shell picks when idle Claude threads compact, its default too.
@@ -999,8 +1076,9 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         2 => (0u8..3, 0u8..4).prop_map(|(k, v)| Op::Elsewhere(k, v)),
         3 => (0u8..3, 0u8..4).prop_map(|(k, v)| Op::Change(k, v)),
-        4 => Just(Op::AnswerRead),
-        4 => Just(Op::AnswerWrite),
+        4 => any::<bool>().prop_map(Op::AnswerRead),
+        4 => any::<bool>().prop_map(Op::AnswerWrite),
+        1 => Just(Op::Refuse),
         1 => (0u8..3).prop_map(Op::Device),
         2 => (0u8..3).prop_map(Op::SetIdle),
         1 => Just(Op::Reconnect),
@@ -1017,12 +1095,26 @@ struct Server {
     version: i64,
 }
 
+/// What the changes were told, against what the MC held then.
+#[derive(Default)]
+struct Told {
+    /// The changes that have ended, in the order they did.
+    ended: Vec<usize>,
+    /// What this shell last saved under each key another client has not
+    /// written since.
+    choice: BTreeMap<String, Json>,
+    /// The keys another client wrote last.
+    theirs: BTreeSet<String>,
+    /// Changes told they were saved, of which the MC held nothing.
+    lost: Vec<String>,
+}
+
 struct World {
     hub: Hub,
     dir: PathBuf,
-    server: Server,
-    /// Each change's outcomes so far, by change.
-    done: Rc<RefCell<Vec<u32>>>,
+    server: Rc<RefCell<Server>>,
+    changes: usize,
+    told: Rc<RefCell<Told>>,
     device: Map,
     /// A write left out the idle compaction choice the MC held.
     idle_dropped: bool,
@@ -1036,11 +1128,12 @@ impl World {
         let mut world = World {
             hub,
             dir,
-            server: Server {
+            server: Rc::new(RefCell::new(Server {
                 document: Map::new(),
                 version: 1,
-            },
-            done: Rc::default(),
+            })),
+            changes: 0,
+            told: Rc::default(),
             device: Map::new(),
             idle_dropped: false,
         };
@@ -1049,28 +1142,56 @@ impl World {
     }
 
     fn snapshot(&mut self) {
+        let document = self.server.borrow().document.clone();
         self.hub.mc.frame(
             &self.hub.engine,
             "config",
             "env-1",
-            json!({"t": "config", "config": {"settings": self.server.document}}),
+            json!({"t": "config", "config": {"settings": document}}),
         );
     }
 
-    fn answer(&mut self, method: &str) {
-        let Some(index) = self.hub.mc.pending(method) else {
+    /// The MC tells its clients of a save.
+    fn push(&self) {
+        let document = self.server.borrow().document.clone();
+        self.hub.mc.frame(
+            &self.hub.engine,
+            "config",
+            "env-1",
+            json!({"t": "config.settings", "settings": document}),
+        );
+    }
+
+    fn answer(&mut self, method: &str, newest: bool) {
+        let calls = self.hub.mc.calls.borrow().len();
+        let mut unanswered = (0..calls)
+            .filter(|&i| self.hub.mc.is_pending(i) && self.hub.mc.calls.borrow()[i].1 == method);
+        let index = if newest {
+            unanswered.next_back()
+        } else {
+            unanswered.next()
+        };
+        let Some(index) = index else {
             return;
         };
         let payload = self.hub.mc.calls.borrow()[index].2.clone();
+        let (document, version) = {
+            let server = self.server.borrow();
+            (server.document.clone(), server.version)
+        };
         let result = if method == READ {
-            Ok(json!({"settings": self.server.document, "version": self.server.version}))
-        } else if payload["version"] == json!(self.server.version) {
+            Ok(json!({"settings": document, "version": version}))
+        } else if payload["version"] == json!(version) {
             let next = map(payload["settings"].clone());
-            self.idle_dropped |= self.server.document.contains_key("idleCompaction")
-                && !next.contains_key("idleCompaction");
-            self.server.document = next;
-            self.server.version += 1;
-            Ok(json!({"version": self.server.version}))
+            self.idle_dropped |=
+                document.contains_key("idleCompaction") && !next.contains_key("idleCompaction");
+            *self.server.borrow_mut() = Server {
+                document: next,
+                version: version + 1,
+            };
+            // The save is told to every client before it is answered.
+            self.push();
+            Ok(json!({"version": version + 1}))
         } else {
             Err(stale())
         };
@@ -1081,34 +1202,55 @@ impl World {
         let engine = &self.hub.engine;
         match op {
             Op::Elsewhere(k, v) => {
-                self.server.document.insert(format!("k{k}"), json!(v));
-                self.server.version += 1;
-                self.hub.mc.frame(
-                    engine,
-                    "config",
-                    "env-1",
-                    json!({"t": "config.settings", "settings": self.server.document}),
-                );
+                let key = format!("k{k}");
+                {
+                    let mut server = self.server.borrow_mut();
+                    server.document.insert(key.clone(), json!(v));
+                    server.version += 1;
+                    let mut told = self.told.borrow_mut();
+                    told.choice.remove(&key);
+                    told.theirs.insert(key);
+                }
+                self.push();
             }
             Op::Change(k, v) => {
-                let index = {
-                    let mut done = self.done.borrow_mut();
-                    done.push(0);
-                    done.len() - 1
-                };
-                let done = self.done.clone();
+                let index = self.changes;
+                self.changes += 1;
+                let (key, value) = (format!("k{k}"), json!(v));
+                let (server, told) = (self.server.clone(), self.told.clone());
+                let (edited, chosen) = (key.clone(), value.clone());
                 Settings::of(engine).change(
                     engine,
                     move |s| {
                         let mut s = s.clone();
-                        s.insert(format!("k{k}"), json!(v));
+                        s.insert(edited.clone(), chosen.clone());
                         s
                     },
-                    move |_, _| done.borrow_mut()[index] += 1,
+                    move |_, error| {
+                        let mut told = told.borrow_mut();
+                        told.ended.push(index);
+                        if error.is_some() {
+                            return;
+                        }
+                        if server.borrow().document.get(&key) == Some(&value) {
+                            told.theirs.remove(&key);
+                            told.choice.insert(key, value);
+                        } else if !told.theirs.contains(&key) {
+                            // Only another client's save this shell has not
+                            // read yet makes a change look made already.
+                            told.lost.push(format!("change {index}: {key} = {value}"));
+                        }
+                    },
                 );
             }
-            Op::AnswerRead => self.answer(READ),
-            Op::AnswerWrite => self.answer(WRITE),
+            Op::AnswerRead(newest) => self.answer(READ, newest),
+            Op::AnswerWrite(newest) => self.answer(WRITE, newest),
+            Op::Refuse => {
+                if let Some(index) = self.hub.mc.pending(WRITE) {
+                    let refused = McError::new("Disk full.");
+                    self.hub.mc.reply(engine, index, Err(refused));
+                }
+            }
             Op::Device(v) => {
                 let value = if v == 0 { Json::Null } else { json!(v) };
                 assert!(Settings::of(engine).write_device(engine, "deviceKey", value.clone()));
@@ -1135,11 +1277,11 @@ impl World {
     /// Answers everything, then the snapshot a resubscription brings.
     fn settle(&mut self) {
         while self.hub.mc.pending(READ).is_some() || self.hub.mc.pending(WRITE).is_some() {
-            self.answer(READ);
-            self.answer(WRITE);
+            self.answer(READ, false);
+            self.answer(WRITE, false);
         }
         self.snapshot();
-        self.answer(READ);
+        self.answer(READ, false);
     }
 }
 
@@ -1156,10 +1298,17 @@ proptest! {
         world.settle();
         let settings = Settings::of(&world.hub.engine);
         prop_assert!(settings.ready());
-        prop_assert_eq!(settings.settings(), world.server.document.clone());
-        prop_assert_eq!(settings.version(), world.server.version);
-        // Every change was told how it went, once.
-        prop_assert!(world.done.borrow().iter().all(|n| *n == 1), "{:?}", world.done.borrow());
+        let server = world.server.borrow();
+        prop_assert_eq!(settings.settings(), server.document.clone());
+        prop_assert_eq!(settings.version(), server.version);
+        let told = world.told.borrow();
+        // Every change was told how it went, once, in the order they were made.
+        prop_assert_eq!(&told.ended, &(0..world.changes).collect::<Vec<_>>());
+        // The last value saved here stands until another client writes one.
+        prop_assert!(told.lost.is_empty(), "{:?}", told.lost);
+        for (key, value) in &told.choice {
+            prop_assert_eq!(server.document.get(key), Some(value), "{} went back", key);
+        }
         prop_assert_eq!(settings.device(), world.device.clone());
         // The idle compaction choice is written, its default too: the MC would keep
         // the one it has for a document that leaves it out.

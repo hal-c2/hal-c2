@@ -1,4 +1,5 @@
 module HalC2.Bricks
+AppTemplatesDialog 1.0 AppTemplatesDialog.qml
 FolderExplorer 1.0 FolderExplorer.qml
 FolderOperationDialog 1.0 FolderOperationDialog.qml
 ClusterSettings 1.0 ClusterSettings.qml

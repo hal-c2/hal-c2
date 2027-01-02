@@ -766,6 +766,11 @@ defmodule HalC2.Mcp do
   defp instructed(caller, _headers, result),
     do: Map.put(result, "instructions", instructions_for(caller))
 
+  # A notification needs no request `_meta` and must never get a 400 (#4457):
+  # `answer/4` accepts it (202) and still acts on `notifications/cancelled`.
+  defp stateless(request, method, caller, headers) when not is_map_key(request, "id"),
+    do: answer(request, method, caller, headers)
+
   # A request of MCP 2026-07-28 (`HalC2.Mcp.Protocol`), which opens no session. Its
   # client keeps no list: a plugin's tools come and go unannounced.
   defp stateless(request, method, caller, headers) do
@@ -774,7 +779,7 @@ defmodule HalC2.Mcp do
         error = rpc_error(request["id"], code, message)
         {:done, {400, %{}, if(data, do: put_in(error, ["error", "data"], data), else: error)}}
 
-      :ok when not is_map_key(request, "id") or method == "tools/call" ->
+      :ok when method == "tools/call" ->
         answer(request, method, caller, headers)
 
       :ok when method == "server/discover" ->

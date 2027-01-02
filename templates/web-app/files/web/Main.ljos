@@ -1,0 +1,21 @@
+import Ljos.Ui
+
+Item {
+    anchors.fill: parent
+
+    Column {
+        anchors.centerIn: parent
+        spacing: 12
+
+        Text {
+            text: "{{appName}}"
+            font.pixelSize: 28
+            font.weight: Font.DemiBold
+        }
+
+        Text {
+            text: "Ready to build with Elixir + ljos-web"
+            opacity: 0.72
+        }
+    }
+}

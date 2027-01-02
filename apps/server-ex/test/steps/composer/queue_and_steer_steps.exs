@@ -110,6 +110,8 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
   step "the running turn keeps working", context do
     run = running_run(context)
     if working = context[:working_run], do: assert(run["id"] == working)
+    # A stop on its way leaves it running a moment longer (`HalC2.Steps.Composer.GoalCommand`).
+    if ends = context[:turn_ends], do: ends.(context)
     context
   end
 

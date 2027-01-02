@@ -7,6 +7,8 @@ import type {
   FilesystemBrowseResult,
   ProjectCreateNewResult,
   SourceControlDiscoveryResult,
+  TemplateEntry,
+  TemplateOption,
 } from "@hal-c2/contracts";
 import {
   addProjectRemoteSourceLabel,
@@ -41,7 +43,21 @@ import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
-type Step = "machine" | "source" | "local" | "repository" | "destination" | "name";
+type Step =
+  | "machine"
+  | "source"
+  | "local"
+  | "repository"
+  | "destination"
+  | "name"
+  | "template"
+  | "templateOptions"
+  | "templateOptionChoice"
+  | "templateOptionText"
+  | "templateName"
+  | "templatePrompt";
+
+type TemplateOptionValues = Readonly<Record<string, string | boolean>>;
 
 export interface TuiAddProjectRow {
   /** Position in the whole list, for `project.add.select`. */
@@ -102,13 +118,48 @@ type NewProjectHost = ReturnType<typeof newProjectHosts>[number];
 
 type Row =
   | { readonly kind: "machine"; readonly machine: AddProjectMachine }
-  | { readonly kind: "source"; readonly source: "local" | "new" | AddProjectRemoteSource }
+  | {
+      readonly kind: "source";
+      readonly source: "local" | "new" | "template" | AddProjectRemoteSource;
+    }
+  | { readonly kind: "template"; readonly template: TemplateEntry }
+  | { readonly kind: "templateOptionsContinue" }
+  | { readonly kind: "templateOption"; readonly option: TemplateOption }
+  | { readonly kind: "templateOptionChoiceValue"; readonly value: string }
   | { readonly kind: "host"; readonly host: NewProjectHost }
   | { readonly kind: "up"; readonly path: string }
   | { readonly kind: "directory"; readonly name: string };
 
 type Flow =
-  | { readonly step: "machine" | "source" | "local" | "name" }
+  | { readonly step: "machine" | "source" | "local" | "name" | "template" }
+  | {
+      readonly step: "templateOptions";
+      readonly template: TemplateEntry;
+      readonly options: TemplateOptionValues;
+    }
+  | {
+      readonly step: "templateOptionChoice";
+      readonly template: TemplateEntry;
+      readonly options: TemplateOptionValues;
+      readonly option: Extract<TemplateOption, { type: "choice" }>;
+    }
+  | {
+      readonly step: "templateOptionText";
+      readonly template: TemplateEntry;
+      readonly options: TemplateOptionValues;
+      readonly option: Extract<TemplateOption, { type: "text" }>;
+    }
+  | {
+      readonly step: "templateName";
+      readonly template: TemplateEntry;
+      readonly options: TemplateOptionValues;
+    }
+  | {
+      readonly step: "templatePrompt";
+      readonly template: TemplateEntry;
+      readonly options: TemplateOptionValues;
+      readonly appName: string;
+    }
   | { readonly step: "repository"; readonly source: AddProjectRemoteSource }
   | {
       readonly step: "destination";
@@ -136,8 +187,8 @@ export interface AddProjectControllerOptions {
   /** The popover's inner width and the rows its content may take. */
   readonly viewport: () => { readonly width: number; readonly maxRows: number };
   readonly setOpen: (open: boolean) => void;
-  /** Start a draft thread in the project that was just added or found. */
-  readonly openDraft: (projectId: string) => void;
+  /** Start a draft thread in the project that was just added or found, optionally pre-filled. */
+  readonly openDraft: (projectId: string, initialPrompt?: string) => void;
   readonly publish: (state: TuiAddProjectState) => void;
 }
 
@@ -154,6 +205,10 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   let index = 0;
   let listFocused = true;
   let discovery: SourceControlDiscoveryResult | null = null;
+  let templatesCatalog: {
+    readonly status: TuiAddProjectState["status"];
+    readonly items: ReadonlyArray<TemplateEntry>;
+  } = { status: "empty", items: [] };
   /** The folder new paths start in on the target machine (its `addProjectBaseDirectory`). */
   let baseDirectory: string | null = null;
   let browse: {
@@ -165,6 +220,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   let refusal: { readonly text: string; readonly kind: "warning" | "error" } | null = null;
   let pending = false;
   let pendingProjectId: string | null = null;
+  let pendingInitialPrompt: string | undefined = undefined;
   const inFlight = new Set<Promise<unknown>>();
   const track = (promise: Promise<unknown>) => {
     inFlight.add(promise);
@@ -256,9 +312,46 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       })),
     ];
   };
+  const hasTemplates = () =>
+    typeof adder().listTemplates === "function" &&
+    typeof adder().createAppFromTemplate === "function";
+
+  const templateRows = (): ReadonlyArray<ListedRow> => {
+    if (templatesCatalog.status !== "ready") return [];
+    return matching(
+      templatesCatalog.items.map((template) => {
+        const ready = (template.status ?? "ready") === "ready";
+        const stackSummary = template.stack?.summary ?? "";
+        const readyDesc = stackSummary
+          ? `${stackSummary} — ${template.description}`
+          : template.description;
+        return {
+          kind: "template" as const,
+          template,
+          title: ready ? `${template.name} (${template.category})` : `${template.name} (error)`,
+          description: ready
+            ? readyDesc
+            : (template.error ?? "This template package has errors and cannot be used."),
+          disabled: !ready,
+        };
+      }),
+    );
+  };
+
   const sourceRows = (): ReadonlyArray<ListedRow> => {
     const readiness = buildAddProjectRemoteSourceReadiness(discovery);
     return matching([
+      ...(hasTemplates()
+        ? [
+            {
+              kind: "source" as const,
+              source: "template" as const,
+              title: "New app from template",
+              description: "Start from an Elixir / Ash / Ljós template with your build prompt",
+              disabled: false,
+            },
+          ]
+        : []),
       {
         kind: "source" as const,
         source: "local" as const,
@@ -314,14 +407,95 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       })),
     ];
   };
+  const defaultTemplateOptions = (template: TemplateEntry): TemplateOptionValues => {
+    const out: Record<string, string | boolean> = {};
+    for (const opt of template.options) {
+      if (opt.default !== undefined && opt.default !== null) {
+        out[opt.key] = opt.default;
+      } else if (opt.type === "boolean") {
+        out[opt.key] = false;
+      } else if (opt.type === "choice") {
+        out[opt.key] = opt.choices[0]?.value ?? "";
+      } else {
+        out[opt.key] = "";
+      }
+    }
+    return out;
+  };
+
+  const optionValueLabel = (option: TemplateOption, values: TemplateOptionValues): string => {
+    const value = values[option.key];
+    if (option.type === "boolean") return value === true ? "Enabled" : "Disabled";
+    if (option.type === "choice") {
+      const found = option.choices.find((c) => c.value === value);
+      return found ? found.label : String(value ?? "");
+    }
+    const text = String(value ?? "").trim();
+    return text.length > 0 ? text : "(empty)";
+  };
+
+  const templateOptionRows = (
+    template: TemplateEntry,
+    values: TemplateOptionValues,
+  ): ReadonlyArray<ListedRow> =>
+    matching([
+      {
+        kind: "templateOptionsContinue" as const,
+        title: "Continue →",
+        description: "Proceed to name your app with these options",
+        disabled: false,
+      },
+      ...template.options.map((option) => ({
+        kind: "templateOption" as const,
+        option,
+        title: `${option.label}: ${optionValueLabel(option, values)}`,
+        description:
+          option.type === "boolean"
+            ? `${option.description ?? "Toggle option"} (Enter to toggle)`
+            : (option.description ?? "Press Enter to change"),
+        disabled: false,
+      })),
+    ]);
+
+  const templateOptionChoiceRows = (
+    option: Extract<TemplateOption, { type: "choice" }>,
+    values: TemplateOptionValues,
+  ): ReadonlyArray<ListedRow> => {
+    const currentValue = values[option.key];
+    return matching(
+      option.choices.map((choice) => {
+        const mark = choice.value === currentValue ? "[x]" : "[ ]";
+        const notes: string[] = [];
+        if (choice.description) notes.push(choice.description);
+        if (choice.instructions) notes.push("Includes tailored agent instructions");
+        return {
+          kind: "templateOptionChoiceValue" as const,
+          value: choice.value,
+          title: `${mark} ${choice.label}`,
+          description: notes.join(" · "),
+          disabled: false,
+        };
+      }),
+    );
+  };
+
   const rows = (): ReadonlyArray<ListedRow> => {
     if (flow?.step === "machine") return matching(machineRows());
     if (flow?.step === "source") return sourceRows();
+    if (flow?.step === "template") return templateRows();
+    if (flow?.step === "templateOptions") return templateOptionRows(flow.template, flow.options);
+    if (flow?.step === "templateOptionChoice")
+      return templateOptionChoiceRows(flow.option, flow.options);
     if (flow?.step === "name") return nameRows();
     return isBrowseStep() ? browseRows() : [];
   };
   /** A list to choose from, which has the keys first; the other steps start in the field. */
-  const isListStep = (step = flow?.step) => step === "machine" || step === "source";
+  const isListStep = (step = flow?.step) =>
+    step === "machine" ||
+    step === "source" ||
+    step === "template" ||
+    step === "templateOptions" ||
+    step === "templateOptionChoice";
 
   /** The typed folder: the listed folder it names, or the text itself. */
   const resolvedPath = () =>
@@ -365,6 +539,14 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         repository: label,
         destination: "Clone destination",
         name: "Name",
+        template: "App template",
+        templateOptions: "Template options",
+        templateOptionChoice:
+          current?.step === "templateOptionChoice" ? current.option.label : "Choose option",
+        templateOptionText:
+          current?.step === "templateOptionText" ? current.option.label : "Option value",
+        templateName: "App name",
+        templatePrompt: "What to build",
       }[step]
     }`;
     const placeholder = {
@@ -374,6 +556,18 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       repository: source === "url" ? "Enter Git clone URL" : `Enter ${label} owner/repository`,
       destination: "Enter or browse the clone destination",
       name: "Enter a project name",
+      template: "Search app templates…",
+      templateOptions: "Filter options or select Continue →",
+      templateOptionChoice: "Filter choices…",
+      templateOptionText:
+        current?.step === "templateOptionText" && current.option.placeholder
+          ? current.option.placeholder
+          : "Enter value…",
+      templateName: "Enter your new app name (e.g. Acme Ledger)",
+      templatePrompt:
+        current?.step === "templatePrompt" && current.template.instructions?.promptPlaceholder
+          ? current.template.instructions.promptPlaceholder
+          : "Describe what you want the app to do…",
     }[step];
     const createsPath = willCreatePath();
     const actionLabel = isListStep(step)
@@ -382,39 +576,66 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         ? listFocused
           ? "Create ⌃↵"
           : "Create"
-        : step === "repository"
-          ? source === "url"
-            ? "Continue"
-            : "Lookup"
-          : step === "destination"
-            ? createsPath
-              ? "Create & Clone"
-              : "Clone"
-            : createsPath
-              ? "Create & Add"
-              : "Add";
+        : step === "templateOptionText"
+          ? "Save"
+          : step === "templateName"
+            ? "Next"
+            : step === "templatePrompt"
+              ? "Create App"
+              : step === "repository"
+                ? source === "url"
+                  ? "Continue"
+                  : "Lookup"
+                : step === "destination"
+                  ? createsPath
+                    ? "Create & Clone"
+                    : "Clone"
+                  : createsPath
+                    ? "Create & Add"
+                    : "Add";
     const status: TuiAddProjectState["status"] =
-      isListStep(step) || step === "name"
-        ? list.length > 0
-          ? "ready"
-          : "empty"
-        : step === "repository"
-          ? "empty"
-          : browse.status;
+      step === "template"
+        ? templatesCatalog.status === "loading" || templatesCatalog.status === "error"
+          ? templatesCatalog.status
+          : list.length > 0
+            ? "ready"
+            : "empty"
+        : isListStep(step) || step === "name"
+          ? list.length > 0
+            ? "ready"
+            : "empty"
+          : step === "repository" ||
+              step === "templateOptionText" ||
+              step === "templateName" ||
+              step === "templatePrompt"
+            ? "empty"
+            : browse.status;
     const emptyMessage =
       step === "source"
         ? "No matching project source."
         : step === "machine"
           ? "No matching machine."
-          : step === "name"
-            ? ""
-            : step === "repository"
-              ? source === "url"
-                ? "Enter a Git clone URL and press Enter to continue."
-                : "Enter a repository path and press Enter to look it up."
-              : createsPath
-                ? "Press Enter to create this folder and continue."
-                : "No matching folders.";
+          : step === "template"
+            ? "No matching app templates."
+            : step === "templateOptions"
+              ? "No matching template options."
+              : step === "templateOptionChoice"
+                ? "No matching choices."
+                : step === "templateOptionText"
+                  ? "Enter a value and press Enter."
+                  : step === "name"
+                    ? ""
+                    : step === "templateName"
+                      ? "Enter a name for your new app and press Enter."
+                      : step === "templatePrompt"
+                        ? "Describe what you want to build (optional) and press Enter to create."
+                        : step === "repository"
+                          ? source === "url"
+                            ? "Enter a Git clone URL and press Enter to continue."
+                            : "Enter a repository path and press Enter to look it up."
+                          : createsPath
+                            ? "Press Enter to create this folder and continue."
+                            : "No matching folders.";
     const message =
       status === "loading"
         ? "loading…"
@@ -429,7 +650,30 @@ export function createAddProjectController(options: AddProjectControllerOptions)
             title: current.repository?.title ?? current.repositoryInput,
             description: current.repository?.description ?? current.remoteUrl,
           }
-        : null;
+        : current?.step === "templateOptions"
+          ? {
+              title: current.template.name,
+              description: "Configure options (including cloud provider) or select Continue →.",
+            }
+          : current?.step === "templateOptionChoice" || current?.step === "templateOptionText"
+            ? {
+                title: `${current.template.name} · ${current.option.label}`,
+                description:
+                  current.option.description ??
+                  current.template.stack?.summary ??
+                  current.template.description,
+              }
+            : current?.step === "templateName"
+              ? {
+                  title: current.template.name,
+                  description: current.template.stack?.summary ?? current.template.description,
+                }
+              : current?.step === "templatePrompt"
+                ? {
+                    title: `${current.appName} (${current.template.name})`,
+                    description: current.template.stack?.summary ?? current.template.description,
+                  }
+                : null;
     const browsing = isBrowseStep();
     const hint = listFocused
       ? browsing
@@ -441,9 +685,15 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         ? list.length > 0
           ? "Enter create · Tab options · Esc back"
           : "Enter create · Esc back"
-        : browsing
-          ? "Enter action · Tab complete · ↓ browse · Esc back"
-          : "Enter action · Tab browse · Esc back";
+        : step === "templateOptionText"
+          ? "Enter save · Esc back"
+          : step === "templateName"
+            ? "Enter next · Esc back"
+            : step === "templatePrompt"
+              ? "Enter create app · Esc back"
+              : browsing
+                ? "Enter action · Tab complete · ↓ browse · Esc back"
+                : "Enter action · Tab browse · Esc back";
     // Two rows per entry, under the field, the header, a note and (cloning) the repository.
     const note =
       refusal ?? (step === "name" ? { text: newProjectPlace(), kind: "dim" as const } : null);
@@ -584,6 +834,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     discovery = null;
     baseDirectory = null;
     publishTo = null;
+    templatesCatalog = { status: "empty", items: [] };
     const asked = target;
     track(
       adder()
@@ -616,7 +867,40 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     );
   };
 
-  const open = () => {
+  const loadTemplates = () => {
+    const fn = adder().listTemplates;
+    if (!fn) return;
+    const asked = target;
+    templatesCatalog = { status: "loading", items: [] };
+    publish();
+    track(
+      fn().then(
+        (result) => {
+          if (!flow || target !== asked) return;
+          templatesCatalog = {
+            status: result.templates.length > 0 ? "ready" : "empty",
+            items: result.templates,
+          };
+          publish();
+        },
+        (error: unknown) => {
+          if (!flow || target !== asked) return;
+          templatesCatalog = { status: "error", items: [] };
+          store.setStatus(`failed to load templates: ${errorText(error)}`, "error");
+          publish();
+        },
+      ),
+    );
+  };
+
+  let openToTemplates = false;
+
+  const openTemplatesStep = () => {
+    go({ step: "template" }, "");
+    loadTemplates();
+  };
+
+  const open = (startWithTemplates = false) => {
     if (flow) return;
     const machines = options.machines();
     const [only] = machines;
@@ -625,10 +909,14 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       store.setStatus("No machine is connected. Connect one to add a project.", "warning");
       return;
     }
-    if (machines.length > 1) go({ step: "machine" }, "");
-    else {
-      go({ step: "source" }, "");
+    if (machines.length > 1) {
+      openToTemplates = startWithTemplates;
+      go({ step: "machine" }, "");
+    } else {
+      openToTemplates = false;
       aim(only);
+      if (startWithTemplates && hasTemplates()) openTemplatesStep();
+      else go({ step: "source" }, "");
     }
     options.setOpen(true);
   };
@@ -636,6 +924,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const close = () => {
     if (!flow) return;
     flow = null;
+    openToTemplates = false;
     query = "";
     generation += 1;
     browse = { directoryPath: "", status: "empty", result: null };
@@ -644,13 +933,23 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   };
 
   /** Selects the project and starts a draft there; false until it is listed. */
-  const activate = (projectId: string): boolean => {
+  const activate = (projectId: string, initialPrompt?: string): boolean => {
     if (!projects().some((project) => project.id === projectId)) return false;
-    pendingProjectId = null;
+    const matchesPending = pendingProjectId !== null && projectId === pendingProjectId;
+    const prompt = initialPrompt ?? (matchesPending ? pendingInitialPrompt : undefined);
+    if (matchesPending) {
+      pendingProjectId = null;
+      pendingInitialPrompt = undefined;
+    }
     store.followProject(projectId);
     close();
-    options.openDraft(projectId);
-    store.setStatus("Project added. What should we build?", "success");
+    options.openDraft(projectId, prompt);
+    store.setStatus(
+      prompt
+        ? "App created from template. Press Enter to start building!"
+        : "Project added. What should we build?",
+      "success",
+    );
     return true;
   };
 
@@ -666,9 +965,10 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   };
 
   /** Opens the project the MC just added, once it is listed. */
-  const added = (projectId: string) => {
-    if (activate(projectId)) return;
+  const added = (projectId: string, initialPrompt?: string) => {
+    if (activate(projectId, initialPrompt)) return;
     pendingProjectId = projectId;
+    pendingInitialPrompt = initialPrompt;
     close();
     store.setStatus("Project added. Waiting for it to appear…", "busy");
   };
@@ -826,6 +1126,40 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     );
   };
 
+  const createFromTemplate = (
+    current: Extract<Flow, { step: "templatePrompt" }>,
+    prompt: string,
+  ) => {
+    const createFn = adder().createAppFromTemplate;
+    if (!createFn) {
+      refuse("Templates are not supported on this machine.", "Templates unavailable.", "error");
+      return;
+    }
+    store.setStatus(`Creating ${current.appName} from ${current.template.name}…`, "busy");
+    busy(
+      createFn({
+        templateId: current.template.id,
+        name: current.appName,
+        ...(prompt.length > 0 ? { prompt } : {}),
+        ...(Object.keys(current.options).length > 0 ? { options: current.options } : {}),
+      }).then(
+        (created) => {
+          added(created.projectId, created.initialPrompt);
+          const failedBootstrap = created.bootstrap.find((step) => step.status === "failed");
+          const warning = failedBootstrap?.message ?? created.commitError;
+          if (warning) {
+            store.setStatus(
+              `App created (${warning}). Review the prompt and send to build.`,
+              "warning",
+            );
+          }
+        },
+        (error: unknown) =>
+          refuse(`create app failed: ${errorText(error)}`, errorText(error), "error"),
+      ),
+    );
+  };
+
   /** Enter: choose the selected row, or act on the typed text (always, when forced). */
   const activateRow = (forceAction = false) => {
     const current = flow;
@@ -834,8 +1168,11 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const row = list[safeIndex(list.length)];
     if (current.step === "machine") {
       if (row?.kind !== "machine") return;
-      go({ step: "source" }, "");
       aim(row.machine);
+      const goTemplates = openToTemplates && hasTemplates();
+      openToTemplates = false;
+      if (goTemplates) openTemplatesStep();
+      else go({ step: "source" }, "");
       return;
     }
     if (current.step === "name") {
@@ -847,13 +1184,110 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       }
       return;
     }
+    if (current.step === "template") {
+      if (row?.kind !== "template") return;
+      if (row.disabled) {
+        refuse(
+          row.template.error ?? "This template package has errors and cannot be used.",
+          row.template.error ?? "Template unavailable.",
+          "error",
+        );
+        return;
+      }
+      const defaults = defaultTemplateOptions(row.template);
+      if (row.template.options.length > 0) {
+        go({ step: "templateOptions", template: row.template, options: defaults }, "");
+      } else {
+        go({ step: "templateName", template: row.template, options: defaults }, "");
+      }
+      return;
+    }
+    if (current.step === "templateOptions") {
+      if (row?.kind === "templateOptionsContinue") {
+        go({ step: "templateName", template: current.template, options: current.options }, "");
+        return;
+      }
+      if (row?.kind !== "templateOption") return;
+      const opt = row.option;
+      if (opt.type === "boolean") {
+        const nextOptions = {
+          ...current.options,
+          [opt.key]: current.options[opt.key] !== true,
+        };
+        flow = { step: "templateOptions", template: current.template, options: nextOptions };
+        publish();
+        return;
+      }
+      if (opt.type === "choice") {
+        go(
+          {
+            step: "templateOptionChoice",
+            template: current.template,
+            options: current.options,
+            option: opt,
+          },
+          "",
+        );
+        return;
+      }
+      go(
+        {
+          step: "templateOptionText",
+          template: current.template,
+          options: current.options,
+          option: opt,
+        },
+        String(current.options[opt.key] ?? ""),
+      );
+      return;
+    }
+    if (current.step === "templateOptionChoice") {
+      if (row?.kind !== "templateOptionChoiceValue") return;
+      const nextOptions = {
+        ...current.options,
+        [current.option.key]: row.value,
+      };
+      go({ step: "templateOptions", template: current.template, options: nextOptions }, "");
+      return;
+    }
+    if (current.step === "templateOptionText") {
+      const nextOptions = {
+        ...current.options,
+        [current.option.key]: query.trim(),
+      };
+      go({ step: "templateOptions", template: current.template, options: nextOptions }, "");
+      return;
+    }
+    if (current.step === "templateName") {
+      const appName = query.trim();
+      if (appName === "") {
+        store.setStatus("Enter a name for your new app.", "warning");
+        return;
+      }
+      go(
+        {
+          step: "templatePrompt",
+          template: current.template,
+          options: current.options,
+          appName,
+        },
+        "",
+      );
+      return;
+    }
+    if (current.step === "templatePrompt") {
+      createFromTemplate(current, query.trim());
+      return;
+    }
     if (current.step === "source") {
       if (row?.kind !== "source") return;
       if (row.disabled) {
         refuse(row.description, row.description, "warning");
         return;
       }
-      if (row.source === "local") {
+      if (row.source === "template") {
+        openTemplatesStep();
+      } else if (row.source === "local") {
         go({ step: "local" }, getAddProjectInitialQuery(baseDirectory));
       } else if (row.source === "new") {
         go({ step: "name" }, "");
@@ -898,6 +1332,21 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       else close();
     } else if (current.step === "destination") {
       go({ step: "repository", source: current.source }, current.repositoryInput);
+    } else if (current.step === "templatePrompt") {
+      go(
+        { step: "templateName", template: current.template, options: current.options },
+        current.appName,
+      );
+    } else if (current.step === "templateName") {
+      if (current.template.options.length > 0) {
+        go({ step: "templateOptions", template: current.template, options: current.options }, "");
+      } else {
+        go({ step: "template" }, "");
+      }
+    } else if (current.step === "templateOptionChoice" || current.step === "templateOptionText") {
+      go({ step: "templateOptions", template: current.template, options: current.options }, "");
+    } else if (current.step === "templateOptions") {
+      go({ step: "template" }, "");
     } else go({ step: "source" }, "");
   };
 
@@ -912,7 +1361,10 @@ export function createAddProjectController(options: AddProjectControllerOptions)
           : undefined;
       switch (action) {
         case "project.add":
-          open();
+          open(false);
+          return true;
+        case "project.add.template":
+          open(true);
           return true;
         case "project.add.input": {
           const text = field("text");
@@ -991,7 +1443,12 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       if (pendingProjectId !== null && activate(pendingProjectId)) return;
       publish();
     },
-    commands: () => [{ title: "Add project", action: "project.add" }],
+    commands: () => [
+      { title: "Add project", action: "project.add" },
+      ...(hasTemplates()
+        ? [{ title: "New app from template", action: "project.add.template" }]
+        : []),
+    ],
     settled: async () => {
       while (inFlight.size > 0) await Promise.all([...inFlight]);
     },

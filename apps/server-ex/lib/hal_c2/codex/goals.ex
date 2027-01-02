@@ -133,7 +133,7 @@ defmodule HalC2.Codex.Goals do
   def active?(_goal), do: false
 
   @doc "The reply to a bare `/goal`."
-  def describe(nil), do: "No goal is set."
+  def describe(nil), do: "No goal set."
 
   def describe(%{"status" => status, "objective" => objective}),
     do: "Goal #{String.replace(status, "_", " ")}: #{objective}"

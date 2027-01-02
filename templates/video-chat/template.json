@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "id": "video-chat",
+  "name": "Video Chat",
+  "version": "1.0.0",
+  "description": "Real-time audio/video calling, meeting rooms, screen sharing, and signaling built with Elixir/OTP, Ash, and ljos_webrtc.",
+  "category": "communications",
+  "tags": ["elixir", "otp", "ash", "webrtc", "ljos", "ljos_webrtc", "video", "audio"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir/OTP + Ash + ljos_webrtc + Ljós UI",
+    "runtime": "Elixir 1.20 / OTP 29 & Rust",
+    "framework": "Ash Framework + OTP Signaling & Room Supervision",
+    "ui": "Ljós UI + ljos_webrtc (ljos_webrtc_module) + Ljos.Components",
+    "libraries": ["ash", "ljos_webrtc", "ljos_webrtc_module", "ljos_websockets", "ljos-components"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "rust": "stable"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix format --check-formatted && mix test",
+      "test": "mix test",
+      "dev": "mix run --no-halt"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a real-time Video Chat application using an Elixir/OTP signaling & room server (Ash Framework for rooms, invites, and access policies; supervised GenServers for active rooms and ICE/SDP signaling over WebSockets) paired with a native Ljós UI using `ljos_webrtc` and `ljos_webrtc_module` (`https://github.com/hal-c2/ljos-ui` crates `ljos_webrtc` & `ljos_webrtc_module`). Include clear mic/camera device selection, mute/unmute indicators, waiting room / invite links, graceful reconnects on network drops, and automated tests verified with `mise run check`.",
+    "promptPlaceholder": "Describe the video calling experience you want (1-on-1 calls, group rooms, screen sharing, lobby, chat)...",
+    "promptHint": "Tell HAL-C2 what kind of calls you need (team standups, tutoring, telehealth, friends) and any special room controls.",
+    "examplePrompts": [
+      "A simple team meeting room app with instant invite links, camera/mic toggles, active speaker spotlight, and side chat",
+      "A remote tutoring app with 1-on-1 HD video, screen sharing, session timer, and shared notes panel",
+      "A podcast and interview studio with green-room lobby, audio level meters, and per-guest mute controls"
+    ]
+  },
+  "options": [
+    {
+      "key": "include-chat",
+      "label": "Include in-call text chat",
+      "description": "Adds a live side-panel text chat inside each video room.",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "include-recording",
+      "label": "Include local call recording controls",
+      "description": "Adds explicit consent indicator and local recording hooks.",
+      "type": "boolean",
+      "default": false,
+      "instructions": "Include explicit visible recording consent indicators for all participants and local recording hooks before any media capture begins."
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider subscription",
+      "description": "Select a cloud provider you use to include tailored WebRTC signaling, STUN/TURN media relay, and hosting instructions.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "None (local / LAN testing)",
+          "description": "Peer-to-peer WebRTC on localhost or LAN without cloud TURN relays.",
+          "instructions": "Configure peer-to-peer WebRTC signaling locally with configurable STUN server URLs via env vars so the app works immediately on localhost/LAN without a cloud account."
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare (Calls TURN + Tunnel)",
+          "description": "Global anycast Cloudflare Calls TURN relay for reliable NAT traversal + R2.",
+          "instructions": "Target **Cloudflare** for WebRTC NAT traversal:\n- Integrate **Cloudflare Calls TURN** short-lived credential generation on the Elixir signaling server (using `CLOUDFLARE_TURN_TOKEN_ID` and `CLOUDFLARE_TURN_API_TOKEN` from runtime env, never exposed to clients).\n- Deliver ephemeral `iceServers` over the authenticated signaling WebSocket so calls traverse strict corporate NATs/firewalls reliably.\n- Optionally use **Cloudflare R2** for consented recordings."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Multi-region Elixir signaling on Fly.io with UDP/TURN support and `libcluster`.",
+          "instructions": "Target **Fly.io** for signaling and optional TURN relay:\n- Provide `Dockerfile` + `fly.toml` for the Elixir signaling & room server with WebSocket support and `libcluster` DNS clustering.\n- Document running a companion `coturn` / TURN machine with Fly UDP IPv4 or configuring external TURN credentials via `fly secrets set`.",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Signaling on ECS/EC2 with coturn/Kinesis WebRTC TURN and S3 recordings.",
+          "instructions": "Target **AWS**: deploy Elixir signaling on ECS Fargate behind an ALB (WebSockets), provision ephemeral TURN credentials (via a dedicated EC2 `coturn` instance with UDP ports 3478/49152-65535 or AWS Kinesis Video Streams WebRTC), store secrets in **AWS Secrets Manager**, and use **Amazon S3** if recordings are enabled.",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Signaling on Cloud Run / GCE with coturn TURN relay and Secret Manager.",
+          "instructions": "Target **Google Cloud (GCP)**: run Elixir signaling on **Cloud Run** (WebSockets) or Compute Engine, document a Compute Engine `coturn` VM (UDP 3478 + ephemeral relay range) with time-limited HMAC TURN credentials stored in **Secret Manager**."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Signaling on Azure Container Apps with TURN relay VM / ACS and Key Vault.",
+          "instructions": "Target **Microsoft Azure**: deploy Elixir signaling on **Azure Container Apps** (WebSockets), issue time-limited TURN credentials from **Azure Key Vault** (backed by a `coturn` VM or Azure Communication Services TURN), and store any consented recordings in **Azure Blob Storage**."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "Dedicated VPS running Elixir signaling, Caddy TLS, and co-located `coturn` TURN relay.",
+          "instructions": "Target **Hetzner Cloud**: include `Dockerfile` + `compose.prod.yml` combining the Elixir signaling server, **Caddy** (automatic TLS for WebSockets), and a co-located **`coturn`** TURN/STUN server using shared-secret time-limited REST credentials (`TURN_SHARED_SECRET`) with UDP/TCP relay ports documented.",
+          "miseTools": { "hcloud": "latest" }
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}

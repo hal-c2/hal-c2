@@ -94,4 +94,8 @@ defmodule HalC2.LoginShell.RefreshTest do
     assert File.read!(context.runs) == "run\n"
     assert_login_first()
   end
+
+  test "an upgrade replaces a read fun of the old code with the default" do
+    assert {:ok, %{read: nil}} = Refresh.code_change(nil, %{read: fn -> nil end}, [])
+  end
 end
