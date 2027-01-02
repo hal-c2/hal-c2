@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37651
+#   https://github.com/pingdotgg/t3code/pull/37704
+#   https://github.com/pingdotgg/t3code/pull/39536
+#   https://github.com/pingdotgg/t3code/pull/30974
+#   https://github.com/pingdotgg/t3code/pull/38018
+#   https://github.com/pingdotgg/t3code/pull/29387
+#   https://github.com/pingdotgg/t3code/pull/32911
 #   https://github.com/pingdotgg/t3code/pull/28095
 #   https://github.com/pingdotgg/t3code/pull/36576
 #   https://github.com/pingdotgg/t3code/pull/36910
@@ -577,6 +584,14 @@ Feature: Browsing pull requests
     Then all 60 open pull requests of "acme/shop" are listed
     And no project reports an error
 
+  # Upstream #30974: a repository could not be read while GitHub's search was failing, though its own listing answered.
+  @mc @backlog
+  Scenario: A repository is listed while GitHub's search is down
+    Given GitHub's search answers 502 and the listing of "acme/shop" still works
+    When the user lists pull requests
+    Then the open pull requests of "acme/shop" are listed, and it reports no error
+    But a text search says it could not be read rather than listing pull requests that were not searched
+
   # Each failure still spends GitHub's budget, and every view and background reader
   # polls; a repository GitHub gives up on is held back like a rate limit, apart from
   # the others.
@@ -762,6 +777,14 @@ Feature: Browsing pull requests
     When the user opens the pull requests page
     Then the open pull requests are listed
     And the pull requests page says "env-lab cannot be reached; its pull requests are not listed."
+
+  # Upstream #39536: Retry read every machine's pull requests again.
+  @backlog @desktop
+  Scenario: Trying a failed pull request list again leaves the other machines' lists alone
+    Given the pull requests of "studio" could not be read and those of "laptop" are still being read
+    When the user tries again
+    Then only the pull requests of "studio" are asked for again
+    And those of "laptop" show as soon as the read already under way finishes
 
   @desktop
   Scenario: A list the MC cannot read can be retried
@@ -1469,13 +1492,14 @@ Feature: Browsing pull requests
       | the merged state and the author "octocat"              | 2     |
       | one project, drafts hidden and the labels "bug", "ui"  | 4     |
 
+  # Upstream #37651: an author with one merge read "1 merges loaded".
   @backlog @desktop
   Scenario: The author menu lists who wrote the pull requests in view
     Given 14 people wrote the pull requests in view
     When the user opens the author menu
     Then "Anyone" is offered
     And ten authors are listed, those with the most merges loaded first
-    And each author says how many merges are loaded
+    And each author says how many merges are loaded, as "1 merge loaded" or "2 merges loaded"
 
   @backlog @desktop
   Scenario: The author menu can be searched by login or name
@@ -1605,6 +1629,14 @@ Feature: Browsing pull requests
     When the user opens the pull requests page
     Then the pull requests of "acme/shop" are listed once
     And a server that holds nothing else is not asked about it
+
+  # Upstream #37704: when two servers both answered for a repository, each of its pull requests was listed twice.
+  @backlog @desktop @mobile
+  Scenario: A pull request two servers both answer with is listed once
+    Given two servers both list pull request 42 of "acme/shop", and one of them has not said yet who wrote it
+    When the user opens the pull requests page
+    Then pull request 42 is one row, whichever server answers first
+    And it is under the user's own pull requests or under the others, never both
 
   # Legacy: apps/web/src/components/pullRequest/pullRequestProjectAssignment.logic.test.ts (named server preferred, unidentified projects keep every copy)
   @backlog @desktop
@@ -1889,6 +1921,15 @@ Feature: Browsing pull requests
     When the user opens the pull requests page again
     Then the rows read last time are shown at once
     And the live answer replaces them in place
+
+  # Upstream #32911: with no saved list the client reads the opening list once in the background.
+  @desktop @mobile @backlog @priority-low
+  Scenario: The first visit to the pull requests already has its list
+    Given the client has never read a pull request list
+    When the client connects to an MC with a project that can have pull requests
+    Then the list the page opens on is read once in the background
+    And a client that already holds a saved list reads nothing ahead
+    And a host that refuses the list is not asked again on every reconnect
 
   @backlog @desktop
   Scenario: The remembered list holds only the first page
@@ -2515,6 +2556,14 @@ Feature: Browsing pull requests
     Then its row shows no labels
     And the row claims no added or removed lines
 
+  # Upstream #38018: Azure DevOps keeps labels on its pull requests after all; they were never read.
+  @backlog @mc @shared @priority-low
+  Scenario: An Azure DevOps pull request shows its labels
+    Given pull request 416 on Azure DevOps has the label "release-1.0"
+    When the user lists open pull requests
+    Then its row shows "release-1.0"
+    And its own view shows "release-1.0" too
+
   @backlog @desktop @priority-low
   Scenario: The pull request list offers one-click actions on request
     When the user asks for quick actions on the list
@@ -2695,3 +2744,22 @@ Feature: Browsing pull requests
     Given a pinned project with old activity, an active unpinned project and an archived project
     When the user opens the project filter on the Pull Requests page on desktop or mobile
     Then the pinned project appears first and the archived project appears at the end
+
+  # Upstream #29387: recurring queues such as "PRs Requesting My Review" had to be filtered afresh.
+  @backlog @desktop @mobile
+  Scenario: A filtered pull request list is saved as a named view and restored
+    Given the user narrowed the pull requests page to open ones awaiting their review in "shop", sorted by newest
+    When the user saves the current view as "PRs Requesting My Review"
+    And the user changes the filters and then chooses "PRs Requesting My Review"
+    Then the search, filters, sort order and project are as they were saved
+    And the pull request open beside the list stays open
+    And the view is still offered after the app restarts
+
+  # Upstream #29387: the same menu keeps a saved view current or takes it away.
+  @backlog @desktop @mobile @priority-low
+  Scenario: A saved pull request view can be updated, renamed and deleted
+    Given the user chose the saved view "My queue" and then changed a filter
+    When the user updates the saved view
+    Then "My queue" restores the changed filter from then on
+    When the user renames it "Review queue" and then deletes it
+    Then it is no longer offered and the list stays as it is

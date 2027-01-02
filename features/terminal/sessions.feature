@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35006
+#   https://github.com/pingdotgg/t3code/pull/37924
+#   https://github.com/pingdotgg/t3code/pull/37376
+#   https://github.com/pingdotgg/t3code/pull/37125
+#   https://github.com/pingdotgg/t3code/pull/37069
 #   https://github.com/pingdotgg/t3code/pull/30969
 #   https://github.com/pingdotgg/t3code/pull/36647
 #   https://github.com/pingdotgg/t3code/pull/29654
@@ -99,6 +104,36 @@ Feature: Terminal sessions
         | PowerShell 7                      | "PowerShell 7"       |
         | only Windows PowerShell           | "Windows PowerShell" |
         | neither PowerShell                | "cmd"                |
+
+    # Upstream #37924: an environment variable on the server chooses the shell terminals open, such as
+    # Git Bash on Windows.
+    @mc @backlog
+    Scenario: The MC's environment can choose the shell new terminals open
+      Given the MC's environment names "C:\Program Files\Git\bin\bash.exe" as its terminal shell
+      When the user opens a terminal
+      Then the terminal runs Git Bash as a login shell
+      And a worktree's setup script still runs in the shell it always does
+
+    # Upstream #37924: a shell that is unset, blank or cannot start falls back to the usual ones.
+    @mc @backlog @priority-low
+    Scenario Outline: A terminal shell that cannot be used leaves the usual one
+      Given the terminal shell the MC's environment names is <value>
+      When the user opens a terminal
+      Then the terminal runs the shell the MC picks without it
+
+      Examples:
+        | value                        |
+        | blank                        |
+        | a program that is not there  |
+
+    # Upstream #37376: PowerShell read a program's UTF-8 output in the machine's old code page when it captured or piped it.
+    @backlog @mc @priority-low
+    Scenario: PowerShell in a terminal keeps non-English output it captures or pipes
+      Given the MC runs on Windows whose console code page is 437
+      And the terminal's shell is Windows PowerShell
+      When the user stores the output of "git log" holding "Привет über" in a PowerShell variable and prints it
+      Then the terminal shows "Привет über"
+      And "Привет über" piped to a program from PowerShell arrives as written
 
     @mc
     Scenario: The shell advertises a colour terminal
@@ -239,6 +274,14 @@ Feature: Terminal sessions
       When a client opens a terminal with the variable "APP_ENV" set to "preview"
       Then the shell sees "APP_ENV" as "preview"
 
+    # Upstream #35006: a command in a thread's terminal could not tell which thread it belonged to, as an agent's can.
+    @backlog @mc
+    Scenario: A terminal's shell knows which thread it belongs to
+      Given the MC's own environment and the client both name another thread
+      When a client opens a terminal in the thread "t1"
+      Then the shell's environment names "t1" as its thread
+      And a setup script run for "t1" is told the same
+
     @mc
     Scenario: A terminal opened for a provider instance runs with that instance's variables
       Given the Codex instance "work" sets the variable "OPENAI_BASE_URL" to "https://gw.example"
@@ -377,6 +420,19 @@ Feature: Terminal sessions
       When the MC opens an integrated terminal
       Then it starts that shell path intact while still splitting trailing flags like "/bin/bash -l"
 
+    # Upstream #37069: a dash or an equals sign after a space cut the shell's path short, and the terminal exited.
+    @backlog @mc @priority-low
+    Scenario Outline: A $SHELL path with a dash or an equals sign after a space is started whole
+      Given "$SHELL" is "<path>", which names an installed shell
+      When the MC opens an integrated terminal
+      Then the shell that runs is "<path>"
+
+      Examples:
+        | path                         |
+        | /home/Jane -Doe/bash         |
+        | /home/Jane -Doe=Smith/bash   |
+        | /home/Jane -Doe Smith/bash   |
+
   Rule: Clients open and hide the terminal without stopping it
 
     @desktop
@@ -506,6 +562,19 @@ Feature: Terminal sessions
       Given a thread has a terminal running "sleep 60"
       When the user settles the thread
       Then that terminal keeps running
+
+    # Upstream #37125: settling closed terminals whose program had replaced the shell or was a script run by another shell, and their work was lost.
+    @backlog @mc @priority-high
+    Scenario Outline: Settling a thread keeps a terminal whose program does not look like a command
+      Given a thread has a terminal where <program>
+      When the user settles the thread
+      Then that terminal stays open and its program runs on
+
+      Examples:
+        | program                                                     |
+        | a program started with "exec" took the shell's place        |
+        | a Bash script in the foreground waits for the user to type  |
+        | the MC cannot tell which program has the foreground         |
 
     @mc
     Scenario: A closed terminal keeps its output and a reopened one starts a new shell

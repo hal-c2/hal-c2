@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28687
 #   https://github.com/pingdotgg/t3code/pull/27151
 #   https://github.com/pingdotgg/t3code/pull/25556
 #   https://github.com/pingdotgg/t3code/pull/24488
@@ -303,6 +304,18 @@ Feature: Keybindings settings
     @desktop
     Scenario: Default bindings cannot be removed, only rebound
       Then no default binding offers to be removed
+
+    # Upstream #28687: freeing a default shortcut for another command meant giving its own command some
+    # unused shortcut first.
+    @backlog @desktop
+    Scenario: A default shortcut can be unassigned and assigned again
+      Given "diff.toggle" has its default shortcut mod+d
+      When the user unassigns the shortcut of "diff.toggle"
+      Then "diff.toggle" is listed as Unassigned and mod+d is free for another command
+      And its other default shortcuts still work
+      And it is still unassigned after the MC restarts
+      When the user records mod+shift+y for "diff.toggle"
+      Then "diff.toggle" is bound to mod+shift+y
 
     @desktop
     Scenario: Removing a custom binding

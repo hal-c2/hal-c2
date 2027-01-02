@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37161
 #   https://github.com/pingdotgg/t3code/pull/19030
 #   https://github.com/pingdotgg/t3code/pull/19692
 #   https://github.com/pingdotgg/t3code/pull/17729
@@ -187,6 +188,14 @@ Feature: Sharing GitHub access between environments
     Given "build-box" has no project on "git.example.test"
     When a client asks for pull request 7 of "team/app" on "git.example.test"
     Then the answer is that the provider is unsupported there
+
+  # Upstream #37161: an Azure DevOps pull request of a repository that is no project was refused as if its host were not supported.
+  @backlog @mc @shared @priority-low
+  Scenario: A pull request that can only be read through its project names the missing project
+    Given the environment has the Azure DevOps project "app" and no project for the repository "app-e2e" beside it
+    When the user opens pull request 42 of "app-e2e"
+    Then the user is told that "app-e2e" is not a project in HAL-C2 and to add it to read its pull requests
+    And the host is not said to be unsupported
 
   @backlog @mc @priority-low
   Scenario: Which tool owns an unrecognised host is asked once in five minutes

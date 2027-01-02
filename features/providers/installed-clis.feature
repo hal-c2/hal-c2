@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38238
 #   apps/server-ex/lib/hal_c2/provider_cli.ex (which copy runs, checking it, passing one over)
 #   packages/contracts/src/server.ts (ServerProvider.binary)
 #   apps/desktop/shell/src/controllers/provider_settings/mod.rs, packages/qml/HalC2/Bricks/ProvidersSettings.qml
@@ -36,6 +37,15 @@ Feature: Which installed copy of a provider's CLI runs
       | OpenCode |
       | Pi       |
       | Muse     |
+
+  # Upstream #38238: quotes are part of a folder's name outside Windows; they were dropped, so a program
+  # in the folder beside it ran instead.
+  @backlog @priority-low
+  Scenario: A PATH folder with a quote in its name is searched as written
+    Given the PATH on Linux names only the folder 'bin"', and a folder "bin" beside it holds another "codex"
+    When the user starts work with Codex
+    Then the "codex" in 'bin"' runs
+    And on Windows quotes around a PATH folder are still left out
 
   Scenario Outline: The mise install wins over the operating system's package
     Given the operating system's <provider> CLI is first on the PATH and works

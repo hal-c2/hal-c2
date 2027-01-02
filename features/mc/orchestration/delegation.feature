@@ -1,4 +1,20 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39297
+#   https://github.com/pingdotgg/t3code/pull/39247
+#   https://github.com/pingdotgg/t3code/pull/39413
+#   https://github.com/pingdotgg/t3code/pull/37901
+#   https://github.com/pingdotgg/t3code/pull/38638
+#   https://github.com/pingdotgg/t3code/pull/37738
+#   https://github.com/pingdotgg/t3code/pull/39528
+#   https://github.com/pingdotgg/t3code/pull/32414
+#   https://github.com/pingdotgg/t3code/pull/38112
+#   https://github.com/pingdotgg/t3code/pull/39455
+#   https://github.com/pingdotgg/t3code/pull/38869
+#   https://github.com/pingdotgg/t3code/pull/37332
+#   https://github.com/pingdotgg/t3code/pull/37214
+#   https://github.com/pingdotgg/t3code/pull/37942
+#   https://github.com/pingdotgg/t3code/pull/38436
+#   https://github.com/pingdotgg/t3code/pull/37793
 #   https://github.com/pingdotgg/t3code/pull/24475
 #   https://github.com/pingdotgg/t3code/pull/36411
 #   https://github.com/pingdotgg/t3code/pull/34924
@@ -368,6 +384,16 @@ Feature: Delegating tasks to subagents
     When Claude in "lead" delegates a task itself
     Then "lead" has a delegated task
 
+  # Upstream #38869: a background subagent may delegate after its parent's turn ended.
+  # Dropped: a provider's own subagent cannot own HAL-C2 workers here, whether or not its parent's
+  # turn is running ("A Claude subagent cannot delegate a task"); the agent it works for delegates
+  # instead.
+  @dropped @mc
+  Scenario: A background subagent delegates a task after its parent's turn ended
+    Given the turn of "lead" ended while a native subagent it started is still running
+    When that subagent delegates a task
+    Then the task starts and shows among the agents of "lead"
+
   @mc
   Scenario Outline: A delegation without a task prompt is refused, not started empty
     When the agent in "parent" delegates with <task>
@@ -378,6 +404,14 @@ Feature: Delegating tasks to subagents
       | task                |
       | a title and no task |
       | a blank task        |
+
+  # Upstream #38436: some agents send the whole target as JSON text, and the task failed though an object worked.
+  @backlog @mc
+  Scenario: A task whose target is sent as JSON text is delegated like one sent as an object
+    When the agent in "parent" delegates with the target '{"providerInstanceId":"codex","model":"gpt-6.2-sol"}' sent as text
+    Then the subagent runs on the model "gpt-6.2-sol" of "codex"
+    But a target that is text of any other kind, a list or an object with a wrong field is refused before a subagent starts
+    And the tool still describes its target to agents as an object
 
   @mc
   Scenario: Waiting for a task returns its result when it finishes
@@ -605,6 +639,14 @@ Feature: Delegating tasks to subagents
     When the command ends and the subagent's provider wakes it to finish with "Canary 42"
     Then "parent" receives a system message carrying the delegated task result "Canary 42"
 
+  # Upstream #39297: a result under a new task id could not be matched to the task that had failed, and the work was done twice.
+  @backlog @mc
+  Scenario: A result that comes after its task failed names the subagent's thread
+    Given the agent in "parent" was told that a task it delegated had failed
+    When the user sends "continue" to the subagent and it completes with "Done"
+    Then "parent" receives the result "Done" with the id of the subagent's thread
+    And that is the thread id "parent" was given when it delegated the task
+
   # The later two land while the caller is busy, so they ride one wake whatever the
   # timing (#634).
   @mc
@@ -744,6 +786,17 @@ Feature: Delegating tasks to subagents
     Then the task, its node and its turn item end "completed"
     And the task summary is "Hello from claude"
     And "parent" is told once that the task is "completed"
+
+  # Upstream #32414: a task that was going on after a restart also said it was last cancelled, so
+  # the agents that had delegated it stopped it and began again.
+  @mc @backlog @priority-high
+  Scenario: A task that goes on after a restart is not also reported as cancelled
+    Given project "demo" continues threads after a server update
+    And the agent in "parent" delegated a task that is still working
+    When the MC restarts and the agent in "parent" asks for the task's status
+    Then the task is "running" and names no cancelled outcome
+    When the continued turn is itself cut off and not continued
+    Then the status gives that turn's outcome
 
   # Its turn is interrupted at boot and not continued, so nothing will ever report it.
   # Hal-c2#3649: its caller may wait for it with its own turn over, so it is told.
@@ -1001,6 +1054,15 @@ Feature: Delegating tasks to subagents
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
       | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
+  # Upstream #39247: agents were refused models that the model picker offers for their folder.
+  @backlog @mc @plugin-opencode
+  Scenario: An agent can delegate to a model only its project defines
+    Given the project of "parent" defines the OpenCode model "uni/medium-local" in its own configuration
+    When the agent in "parent" looks up the models it can delegate to
+    Then "uni/medium-local" is among OpenCode's models
+    And a task it delegates on "uni/medium-local" starts
+    But an agent in a project without that configuration is refused the model
+
   @mc
   Scenario Outline: A task's model options are checked against the model
     When the agent in "parent" delegates a task with <options>
@@ -1169,6 +1231,7 @@ Feature: Delegating tasks to subagents
     Then "parent" is not woken and nothing is queued for it
     And the result can be read from the task's status
 
+  # Upstream #39528: a finished task's result reaches a Claude turn that is still running at its next tool boundary.
   @mc
   Scenario Outline: A task set to always wake the caller reaches a caller that is still working
     Given "parent" runs on a provider that <steering>
@@ -1436,6 +1499,15 @@ Feature: Delegating tasks to subagents
     Then the task's result says the usage limit was reached and when it resets
     And so does the task's status
 
+  # Upstream #37738: a Codex hook that stopped the subagent before it began was reported as a finished task.
+  @backlog @mc @plugin-codex @priority-high
+  Scenario: A task a Codex hook stopped says so
+    Given a Codex hook refuses new sessions with the reason "Plugin guard blocked this session."
+    When an agent delegates a task to a Codex subagent and the hook ends its turn
+    Then the task's result tells the agent that a hook stopped it, with "Plugin guard blocked this session."
+    And so does the task's status
+    And the subagent's thread shows the same reason as a warning
+
   @mc
   Scenario Outline: What a task's result says when the subagent left no answer
     When the subagent's turn <ending>
@@ -1455,6 +1527,14 @@ Feature: Delegating tasks to subagents
     When the subagent's own task is done and the subagent's turn about it ends
     Then the work state is "result_available"
     And the task summary is the answer of the subagent's turn about its own task
+
+  # Upstream #38112: the parent went on showing a task as running while its subagent's run was waiting.
+  @backlog @mc @shared
+  Scenario: A task shows as waiting while its subagent's run waits
+    Given the agent in "parent" delegated a task and its subagent is working
+    When the subagent's run starts waiting
+    Then the task, its node and its card in "parent" say it is waiting
+    And they say it is running again once the subagent's run goes on
 
   @mc
   Scenario: A subagent the provider started without a title or prompt is named after its parent
@@ -1510,12 +1590,21 @@ Feature: Delegating tasks to subagents
     Then the task finishes with "Done"
     And "parent" is woken once with that result
 
+  # Upstream #37942: a later run that ends without text keeps the report of the task's earlier run.
   @mc
   Scenario: A turn that only handled a monitor update is not the task's result
     Given the agent in "parent" delegated a task
     And the subagent answered "Done: 3 files" with a turn to handle an update from a monitor queued behind it
     When that turn ends without a word
     Then the task summary is "Done: 3 files"
+
+  # Upstream #37901: the answer given once an awaited monitor had finished was dropped for an interim one.
+  @mc @backlog @priority-high
+  Scenario: The answer a subagent gives once its awaited monitor ends is the task's result
+    Given the agent in "parent" delegated a task whose subagent awaits a monitor and answered "INTERIM A"
+    And an update from the monitor made the subagent answer "INTERIM B"
+    When the monitor finishes and the subagent answers "FINAL"
+    Then "parent" is woken once, with "FINAL" as the task's result
 
   @mc
   Scenario: A rolled-back turn of the subagent is not the task's result
@@ -1631,6 +1720,15 @@ Feature: Delegating tasks to subagents
     Then a new task tracks the follow-up in that thread
     And "task-1" still finishes with "Found 3 bugs"
     And the follow-up's status, result and completion reach "parent" on their own
+
+  # Upstream #39455: a compaction sent before the follow-up was recorded as a second task, which
+  # ended without a result.
+  @backlog @mc
+  Scenario: Compacting a finished subagent's conversation is not a task of its parent
+    Given "parent" delegated "task-1", which finished
+    When "/compact" and then "Fix them" are sent to the subagent's thread
+    Then "parent" gets one new task, for "Fix them"
+    And "parent" is not woken for the compaction
 
   @mc
   Scenario: Reading a follow-up task gives its own run's result
@@ -1861,6 +1959,16 @@ Feature: Delegating tasks to subagents
     Given another MC in the cluster runs an enabled Claude instance
     When an agent delegates a task to that MC asking for driver "claude" without naming an instance id
     Then the MC queries the target machine's capabilities and starts the child on a matching Claude instance
+
+  # Upstream #37332: task_status named no model for a task another machine had finished.
+  # Waits on remote delegation (#3159): delegate_task cannot name another MC of the cluster yet.
+  @backlog @blocked @mc
+  Scenario: A task finished on another machine names the model that ran it
+    Given an agent delegated a task to another MC in the cluster
+    And the thread there reports running on "gpt-5.4-mini"
+    When the task completes and the agent asks for its status
+    Then the status names "gpt-5.4-mini" as the model that ran
+    And no model is named when the other machine reported none
   # Upstream #34877: subagent thread ids concatenated the parent thread id and task id, growing
   # past 100 characters across nested delegations and breaking agent citations.
   @mc
@@ -1941,12 +2049,33 @@ Feature: Delegating tasks to subagents
     When the parent cancels the follow-up
     Then the command stops and the follow-up reports cancellation
 
+  # Upstream #37793: a follow-up was held until background work from an earlier message ended, and its answer was lost.
+  @mc @backlog @priority-high
+  Scenario: A follow-up is not held by background work an earlier message started
+    Given the child awaits a background command it started for an earlier follow-up "A"
+    When the parent sends the follow-up "B" and the child answers it "PONG" without starting any work
+    Then "B" finishes at once and the parent receives "PONG"
+    And "A" stays open until the command ends, and then reports the answer to "A"
+
   # Upstream #31905: model refusals suggest accepted slugs from the provider.
   @mc
   Scenario: A refused delegation suggests an advertised model name
     Given a provider offers "model-x"
     When an agent requests "vendor/model-x" which the provider does not offer
     Then the refusal suggests retrying with "model-x"
+
+  # Upstream #39413: Antigravity's own id for a model and its level was refused when delegating.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario Outline: A task may name an Antigravity model together with its thinking level
+    Given Antigravity advertises the model "gemini-4-neon" with the thinking levels low and high
+    When an agent delegates a task to Antigravity on "<model>" <options>
+    Then <outcome>
+
+    Examples:
+      | model              | options                             | outcome                                             |
+      | gemini-4-neon-high | without naming a level              | the task runs on "gemini-4-neon" at the level high |
+      | gemini-4-neon-high | and names the level low             | the task runs on "gemini-4-neon" at the level low  |
+      | gemini-4-neon-huge | without naming a level              | the task is refused as an unknown model             |
 
   # Upstream #31905: model refusals suggest accepted slugs from the provider.
   @mc
@@ -1955,11 +2084,38 @@ Feature: Delegating tasks to subagents
     When an agent requests an unrelated model name
     Then the refusal lists eight models with current ones first and explains how to find the remaining two
 
+  # Upstream #37214: delegating to a model the installed CLI is too old for said only that the model is not advertised.
+  @backlog @mc @plugin-claude
+  Scenario: Delegating to a model the installed Claude is too old for names both versions
+    Given the installed Claude Code is "2.1.302" and "claude-fable-5-2" needs "2.1.321"
+    When an agent delegates a task to "claude-fable-5-2"
+    Then the refusal says the model needs "2.1.321" and that "2.1.302" is installed
+    And it advises updating Claude Code or pointing HAL-C2 at a newer one
+
   # Upstream #29773: hal_c2_background_wait returned a normal success with zero matches when none of the requested IDs existed, causing agents to stop and wait forever.
   @mc
   Scenario: Background wait fails when none of the requested task IDs exist on the thread
     Given an agent calls "hal_c2_background_wait" with task IDs that do not match any background task on the thread
     Then the tool returns an error instead of succeeding with zero matched tasks
+
+  # Upstream #38638: a wait the agent marked in a turn it had started by itself was lost, so the thread
+  # read as done while the agent still waited.
+  @backlog @mc
+  Scenario Outline: A wait marked between the thread's runs keeps the thread working
+    Given a background command of a <provider> thread ended and <provider> went on by itself before the MC started a run
+    When <provider> starts another background command there and calls "hal_c2_background_wait" for it
+    Then the thread stays Working until that command ends
+    But a command that had already ended keeps its own exit code and output and is not waited for
+
+    @plugin-claude
+    Examples:
+      | provider |
+      | Claude   |
+
+    @plugin-opencode
+    Examples:
+      | provider |
+      | OpenCode |
 
   # Upstream #36473: parent runs could duplicate items belonging to delegated child task threads.
   @mc

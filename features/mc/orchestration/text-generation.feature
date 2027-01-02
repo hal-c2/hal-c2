@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39720
+#   https://github.com/pingdotgg/t3code/pull/39684
+#   https://github.com/pingdotgg/t3code/pull/26056
+#   https://github.com/pingdotgg/t3code/pull/37565
+#   https://github.com/pingdotgg/t3code/pull/37499
+#   https://github.com/pingdotgg/t3code/pull/36496
+#   https://github.com/pingdotgg/t3code/pull/38540
+#   https://github.com/pingdotgg/t3code/pull/38464
+#   https://github.com/pingdotgg/t3code/pull/38619
+#   https://github.com/pingdotgg/t3code/pull/36222
 #   https://github.com/pingdotgg/t3code/pull/33147
 #   https://github.com/pingdotgg/t3code/pull/22442
 #   https://github.com/pingdotgg/t3code/pull/27191
@@ -73,6 +83,14 @@ Feature: Generated titles, branch names and source control text
     When a title is generated for "Fix ABC-12 login redirect loop"
     Then the title writer is asked to follow "Start with the ticket number"
     And with no instructions set the title request is unchanged
+
+  # Upstream #37565: the built-in length limits for titles won over the user's own title instructions.
+  @backlog @mc
+  Scenario: Thread title instructions win over the built-in title rules
+    Given the thread title instructions are "Title every thread: owner, what it does, then model and effort"
+    When a title is generated
+    Then the title writer is told to follow the instructions where they conflict with the built-in word and character limits
+    And commit, pull request and branch texts are asked for as before
 
   # Upstream #21882: thread title instructions are set in the text generation settings.
   @desktop @mobile @tui @backlog-desktop @backlog-mobile
@@ -222,6 +240,13 @@ Feature: Generated titles, branch names and source control text
     Then "augmenter" is not started and nothing reaches it
     And the branch name is still written, in a Codex home with no MCP servers, when Codex cannot list them
 
+  # Upstream #38464: Codex runs that write text identified themselves as the Codex CLI, chat turns as the app.
+  @backlog @mc @plugin-codex @priority-low
+  Scenario: Codex names the same client when it writes text as when it chats
+    Given the text model is on Codex
+    When a title is generated
+    Then the model provider sees the same client name from that run as from a Codex thread
+
   # Legacy: apps/server/src/textGeneration/ClaudeTextGeneration.test.ts ("runs Claude text generation with the configured CLAUDE_CONFIG_DIR")
   @mc @priority-high
   Scenario: Claude writes with the home of the instance chosen for text generation
@@ -236,6 +261,16 @@ Feature: Generated titles, branch names and source control text
     When a branch name is generated
     Then the writer is given "/call-script" as text to name
     And no script or skill runs
+
+  # Upstream #36222: some models took the first message as their own task, and answered it or tried
+  # to read files instead of naming the branch.
+  @mc @backlog
+  Scenario: A branch name request names the work instead of doing it
+    Given a first message "Run the test suite and tell me which tests fail and why."
+    When a branch name is generated
+    Then the writer is told the message describes work for another agent
+    And it is told not to answer it, start the work, read files or run commands
+    And it is told to name the branch from the message and its attachments
 
   # Legacy: apps/server/src/textGeneration/ClaudeTextGeneration.test.ts ("forwards Claude thinking settings without passing unsupported effort")
   @mc
@@ -404,6 +439,15 @@ Feature: Generated titles, branch names and source control text
     When the Cursor instance "Work Cursor" writes a title and the run ends with an error after printing a valid title
     Then it fails with "Cursor SDK request finished with an error."
 
+  # Upstream #26056: one reply Cursor did not write as asked lost the commit message.
+  @mc @backlog @plugin-cursor @priority-low
+  Scenario: Cursor is asked once more when its text cannot be read
+    Given "cursor" answers its first request for a commit message with text that is not in the asked form
+    When the commit message is generated
+    Then "cursor" is asked once more in a new session and its second answer is used
+    But a second unreadable answer fails, and both tries together stop after 3 minutes
+    And a run that ended with an error or a usage limit is not asked again
+
   # Legacy: apps/server/src/textGeneration/CursorTextGeneration.ts (requires a key or sign-in), CursorTextGeneration.test.ts
   @mc
   Scenario: Cursor is not asked to write text without a sign-in or key
@@ -531,6 +575,22 @@ Feature: Generated titles, branch names and source control text
       | server                     | files                                         |
       | an external server         | no image is attached as a file                |
 
+  # Upstream #39684: a text-only model refused the image, and the thread kept its raw first message
+  # as title.
+  @backlog @mc @plugin-claude
+  Scenario Outline: Claude writes a <text> without the images when the model refuses them
+    Given the text model is a custom Claude model that refuses images
+    And a message with an image attached
+    When "claudeAgent" writes a <text>
+    Then it is asked again once, with the message's text alone
+    And the <text> is written
+    But a model that takes images is given them
+
+    Examples:
+      | text        |
+      | title       |
+      | branch name |
+
   # Upstream #29653: shortening long context for commit, pull request, branch and title writers
   # could cut an emoji in half, which Grok refused outright.
   @mc
@@ -569,6 +629,18 @@ Feature: Generated titles, branch names and source control text
       | with runs of spaces and tabs         | the text with single spaces                  |
       | 200 characters long                  | the first 117 characters followed by "..."   |
       | empty                                | "New thread"                                 |
+
+  # Upstream #37499: a title that began or ended with a quoted word lost one of its quotes.
+  @backlog @mc
+  Scenario Outline: Only quotes around a whole title are taken off
+    When the writing agent answers the title <answer>
+    Then the thread's title reads <kept>
+
+    Examples:
+      | answer                           | kept                             |
+      | Rename "foo" to "bar"            | Rename "foo" to "bar"            |
+      | "Open in" menu ignores Finder    | "Open in" menu ignores Finder    |
+      | "Fix login redirect"             | Fix login redirect               |
 
   @mc
   Scenario: A title the writer wraps in a JSON object is unwrapped
@@ -720,6 +792,13 @@ Feature: Generated titles, branch names and source control text
     When a title is generated for a message with an image attachment
     Then the writer receives the image
 
+  # Upstream #38619: Claude was told an image's name and size but never given the image, so titles were generic.
+  @backlog @mc @plugin-claude
+  Scenario: Claude writes a title from what an attached image shows
+    Given the text model is on Claude
+    When a title is generated for "fix this" with a screenshot of a broken login button
+    Then Claude is given the screenshot itself along with the message
+
   @mc
   Scenario Outline: Branch names are made safe
     When the writing agent answers the branch <raw>
@@ -733,6 +812,18 @@ Feature: Generated titles, branch names and source control text
       | "--leading and trailing--"   | "leading-and-trailing"   |
       | 100 letters                  | the first 64 letters     |
       | "!!!"                        | "update"                 |
+
+  # Upstream #38540: letters such as ł, ø and ı split a word or vanished from a generated branch name.
+  @backlog @mc @priority-low
+  Scenario Outline: A branch name keeps words with Latin letters that have no plain form
+    When the writing agent answers the branch "<raw>"
+    Then the branch fragment is "<fragment>"
+
+    Examples:
+      | raw                            | fragment                       |
+      | Napraw błąd w żółtym przycisku | napraw-blad-w-zoltym-przycisku |
+      | Tilføj søgning på forsiden     | tilfoj-sogning-pa-forsiden     |
+      | Ø                              | o                              |
 
   # Upstream #15615. A suggested namespace such as fix/ is kept instead of nested under
   # feature/; only a name with no namespace gets feature/. Only a short list of leading words
@@ -762,6 +853,29 @@ Feature: Generated titles, branch names and source control text
     Given the text model is on an "antigravity" instance
     When a title is generated
     Then "antigravity" writes it
+
+  # Upstream #39720: text was written at Antigravity's default thinking level whatever the user had
+  # saved.
+  @backlog @mc @plugin-antigravity
+  Scenario: Antigravity writes text at the thinking level saved with the text model
+    Given the text model is an Antigravity model saved with the thinking level "Low"
+    And Antigravity starts that model at "High"
+    When a title is generated
+    Then Antigravity writes it at "Low"
+    But a saved level the model does not offer or refuses leaves it at "High", and the title is still written
+
+  # Upstream #36496: an empty MCP configuration file that Antigravity itself creates turned its title writing off.
+  @backlog @mc @plugin-antigravity @priority-low
+  Scenario Outline: Whether Antigravity writes titles follows what its MCP configuration holds
+    Given the text model is on an "antigravity" instance whose MCP configuration file <content>
+    When a title is generated
+    Then <result>
+
+    Examples:
+      | content            | result                          |
+      | is empty           | "antigravity" writes it         |
+      | names an MCP server | "antigravity" does not write it |
+      | is not valid JSON  | "antigravity" does not write it |
 
   @mc
   Scenario: A pull request follows the repository's template

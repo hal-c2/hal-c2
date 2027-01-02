@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37873
+#   https://github.com/pingdotgg/t3code/pull/38072
+#   https://github.com/pingdotgg/t3code/pull/39490
+#   https://github.com/pingdotgg/t3code/pull/38505
+#   https://github.com/pingdotgg/t3code/pull/38494
 #   https://github.com/pingdotgg/t3code/pull/35968
 #   https://github.com/pingdotgg/t3code/pull/35966
 #   https://github.com/pingdotgg/t3code/pull/35958
@@ -92,6 +97,7 @@ Feature: Background activity and the background service
       When an agent begins preparing a turn with the default settings
       Then the MC keeps the computer awake through startup and execution
 
+    # Upstream #39490: holding off idle as well kept screen lockers from locking the screen on Linux.
     # Linux: a hold on `idle` tells the desktop that somebody is there, and hypridle and
     # swayidle then never lock the screen. A hold on `sleep` leaves the screen alone.
     @mc
@@ -108,6 +114,22 @@ Feature: Background activity and the background service
       When an agent starts working there
       Then the MC keeps the system from counting as idle instead and reports no failure
       And it holds off sleep again soon after the user logs in at the screen
+
+    # Upstream #38072: a server inside WSL kept only its own Linux awake, and Windows slept under it.
+    @backlog @mc @priority-low
+    Scenario: Agents working inside WSL keep Windows awake
+      Given the MC runs inside a WSL distribution and keeping the computer awake is on
+      When an agent starts working there
+      Then Windows itself is kept from sleeping
+      And Windows may sleep again 60 seconds after the last active run ends
+
+    # Upstream #38505: the log claimed a hold on sleep that the system had refused, and never said why it failed.
+    @backlog @mc @priority-low
+    Scenario: A hold on sleep the system refuses is logged with the reason
+      Given the system refuses to hold off sleep, saying "Permission denied"
+      When an agent starts working there
+      Then the MC's log has a warning with "Permission denied" and how the attempt ended
+      And the log never says sleep was held off or allowed again
 
     @mc
     Scenario Outline: Each profile sets how often background work runs
@@ -464,6 +486,15 @@ Feature: Background activity and the background service
       Then the install says the service was updated, and restarts it
       And the service starts 1.3.0 next, with the launchers of 1.3.0
 
+    # Upstream #37873: a move to an older build did not ask that build whether it knows the database, as an update from the app does.
+    @mc @backlog @priority-high
+    Scenario: An allowed downgrade to a version that does not know the database is refused
+      Given the background service of 1.4.0 has migrated the database past what 1.3.0 knows
+      When the user runs the single file of 1.3.0 with "install --allow-downgrade"
+      Then the install is refused, saying 1.3.0 does not know the database's newer migrations and to stay on the newer release
+      And the service starts 1.4.0 next
+      And a version that cannot say whether it supports the database is refused too
+
     @mc
     Scenario: A refused install by an older single file leaves the release as it was
       Given the single-file MC of 1.4.0 installed the background service
@@ -705,6 +736,14 @@ Feature: Background activity and the background service
       When the user installs the background service
       Then a per-account logon scheduled task runs the headless MC launcher without duplicate instances
       And the running MC reports that it is managed as a background service so remote Update and Update all can update and restart it
+
+    # Upstream #38494: a home folder with characters outside the system's code page was garbled in the Windows task.
+    @backlog @mc
+    Scenario: The Windows background service keeps a home folder named in any script
+      Given HAL-C2 runs on Windows with its home in "C:\Users\sam\张三\hal-c2"
+      When the user installs the background service
+      Then the scheduled task starts the launcher from "C:\Users\sam\张三\hal-c2"
+      And updating HAL-C2 keeps the version that task starts
     # Upstream #34886: systemd and launchd appended indefinitely to boot-service.log; the launcher
     # now discovers the log path from the installed service definition and truncates it in place once
     # it exceeds 10 MiB.

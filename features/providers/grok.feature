@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23586
+#   https://github.com/pingdotgg/t3code/pull/37917
+#   https://github.com/pingdotgg/t3code/pull/39623
+#   https://github.com/pingdotgg/t3code/pull/37335
+#   https://github.com/pingdotgg/t3code/pull/37162
+#   https://github.com/pingdotgg/t3code/pull/37918
+#   https://github.com/pingdotgg/t3code/pull/29692
 #   https://github.com/pingdotgg/t3code/pull/36422
 #   https://github.com/pingdotgg/t3code/pull/32109
 #   https://github.com/pingdotgg/t3code/pull/32560
@@ -110,6 +117,15 @@ Feature: Grok
     When a new thread needs a title
     Then Grok writes it with every tool refused
 
+  # Upstream #29692: a Grok config saved by /always-approve let Grok run tools unasked while it
+  # wrote a title or commit message from the thread's own text.
+  @backlog @priority-high
+  Scenario: Grok's saved always-approve setting does not reach the text it writes
+    Given the user's Grok config sets its permission mode to "always-approve"
+    When Grok writes a commit message and asks to run a tool
+    Then the tool is refused
+    And the commit message is still written
+
   Scenario: Grok transcripts count toward usage
     Given Grok has written transcripts on this machine
     When the user opens the usage summary
@@ -133,6 +149,24 @@ Feature: Grok
     When the user updates Grok
     Then Grok's updater runs against that home and not the default one
     And Grok is reported current
+
+  # Upstream #37917: a server started with npx passed npm's own variables on, so Grok's updater installed through npm.
+  # Dropped: the MC is a release of its own and is never started through npx or npm.
+  @dropped
+  Scenario: Updating Grok from a server started with npx keeps Grok's own installer
+    Given Grok was installed by its own installer and the server was started with npx
+    When the user updates Grok
+    Then Grok's own updater installs the new version, and npm is not used
+
+  # Upstream #37918: `grok update` ran against the instance's GROK_HOME, so an instance whose program
+  # was installed by script under another Grok home kept its old version and was told to update again.
+  @backlog
+  Scenario: Updating a script-installed Grok replaces the program the instance runs
+    Given a Grok instance runs "~/.grok/bin/grok", installed there by Grok's own installer
+    And that instance keeps its sessions in the Grok home "~/.grok-work"
+    When the user updates Grok
+    Then the new version is installed in "~/.grok", where the instance's program is
+    And Grok is no longer reported outdated
 
   # Upstream #24246: with npm 12 an npm-installed Grok's update succeeded but skipped the step that
   # installs the new binary, so the old Grok kept running.
@@ -222,6 +256,16 @@ Feature: Grok
       | the user sends a message to Grok       |
       | Grok writes a commit message or title  |
       | the user updates Grok                  |
+
+  # Upstream #39623: each health check started Grok four times, as often as once a minute, with no
+  # thread using it.
+  @backlog @mc
+  Scenario: A healthy Grok nobody uses is not checked again on the timer
+    Given Grok was checked and found healthy, and no thread uses it
+    When the health check interval passes several times
+    Then Grok is not started
+    But refreshing the provider or changing its settings checks it again
+    And a Grok that was found unhealthy is still checked until it recovers
 
   Scenario: Grok's plan becomes a plan the user can implement
     When Grok proposes a plan
@@ -388,6 +432,16 @@ Feature: Grok
     Then the subagent's thread is still running
     And it finishes when Grok reports the subagent's result
 
+  # Upstream #37162: a task's answer was replaced by "completed without an assistant result" when a background command had ended before the turn.
+  @backlog
+  Scenario: A delegated Grok task keeps its answer when its background work ended before the turn did
+    Given an agent delegated a task to Grok
+    And Grok's background command ends while Grok still works, without Grok having read its result
+    When Grok answers "EARLY_SUCCESS_DONE" and ends its turn
+    Then the delegating agent receives "EARLY_SUCCESS_DONE" as the task's result
+    And no empty turn is added to the task's thread
+    And a report Grok writes later about the command is still shown
+
   Scenario: A Grok subagent's result is shown without Grok's own markup
     When a Grok subagent finishes and its result carries Grok's machine tags
     Then the subagent's thread shows the result text without those tags
@@ -492,19 +546,41 @@ Feature: Grok
     Then the Grok process and every process it started are ended
     And the next message starts a fresh Grok process on the same conversation
 
-  # Upstream #36422: Grok queues follow-ups without interrupting the current command.
+  # Upstream #36422: Grok takes follow-ups without interrupting the current command.
+  # Upstream #37335: a steer joins the running turn, where #36422 still queued it.
   @backlog @shared
   Scenario Outline: A message sent while a Grok turn is open does not end Grok's background work
     Given a Grok turn that <state>
     When the user steers the thread with a new message
     Then <outcome>
-    And Grok's session and its background work carry on into the new turn
+    And Grok's session and its background work carry on
 
     Examples:
       | state                                     | outcome                                           |
-      | is still answering                        | the message queues until the answer is finished   |
-      | is running a foreground command           | the message queues and the command keeps running  |
+      | is still answering                        | Grok takes the message into the running turn      |
+      | is running a foreground command           | Grok takes the message and the command keeps running |
       | has answered and waits on background work | Grok is not asked to cancel anything              |
+
+  # Upstream #37335: a queued message could not be sent into a running Grok turn, only after it or after Stop.
+  # Changes what steering does on Grok: it joins the turn, where it was queued or restarted the turn.
+  @backlog @shared
+  Scenario: A message steered into a running Grok turn joins it
+    Given Grok is running a command in the foreground and two messages are queued
+    When the user sends the second queued message now, with a picture attached
+    Then Grok receives the message and the picture in the running turn
+    And the command keeps running to its end
+    And the first queued message still waits for the turn to end
+
+  # Upstream #23586: an agent that answered the load late left its thread without model controls until a restart.
+  # Only Grok starts before it has answered (acp-registry.feature, "The first prompt waits until the
+  # agent has answered the session load").
+  @backlog @shared
+  Scenario: A Grok that answers a session load late still gets its model and mode choices
+    Given Grok replayed a session's history and the session was treated as loaded before Grok answered
+    When Grok answers the load with its models and modes
+    Then the thread offers those models and modes
+    And the user can switch the model without restarting the session
+    But a model or mode the user chose before the late answer is kept
 
   Scenario: A Grok failure that is not a usage limit shows Grok's own message and code
     When Grok refuses a message with an error that is not its rate-limit error

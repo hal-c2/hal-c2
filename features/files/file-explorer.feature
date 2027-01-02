@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39470
 #   https://github.com/pingdotgg/t3code/pull/36590
 #   https://github.com/pingdotgg/t3code/pull/29996
 #   https://github.com/pingdotgg/t3code/pull/34346
@@ -243,6 +244,14 @@ Feature: Exploring project files
   Scenario: The tree follows the file open in the viewer
     When the user opens "src/lib/cart.ts" from a message
     Then the tree reveals and selects "src/lib/cart.ts"
+
+  # Upstream #39470: folders that loaded above the revealed one pushed it out of view.
+  @backlog @desktop
+  Scenario: A folder opened from a message stays in view while the tree is still loading
+    Given the folders the user had expanded last time are still loading
+    When the user opens the folder "src/lib" from a message
+    Then "src/lib" is selected and in view, also once the folders above it have loaded
+    But once the user scrolls the tree, loading folders no longer move it
 
   @desktop
   Scenario: The tree refreshes when the agent changes files

@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29239
+#   https://github.com/pingdotgg/t3code/pull/37955
+#   https://github.com/pingdotgg/t3code/pull/32255
 #   https://github.com/pingdotgg/t3code/pull/36657
 #   https://github.com/pingdotgg/t3code/pull/27729
 #   https://github.com/pingdotgg/t3code/pull/29572
@@ -210,6 +213,40 @@ Feature: Forking a thread and merging work back
     When the user sends "Try again" to "f1" on "codex"
     Then the provider receives a transcript of the copied history before the message
     And the fork transfer is consumed as portable context
+
+  # Upstream #29239: Codex can fork at a finished turn while a later one runs, so its forks keep the native conversation.
+  @backlog @mc @plugin-codex
+  Scenario: A finished Codex turn is forked natively while a later turn runs
+    Given "t1" finished run 1 on "codex" and is working on run 2
+    And "f1" is a fork of "t1" at run 1
+    When the user sends "Try again" to "f1" before run 2 ends
+    Then "f1" goes on from a copy of Codex's own conversation up to run 1, its reasoning and tool results included
+    And run 2 of "t1" is not disturbed
+
+  # Upstream #29239: a busy Codex thread without a native turn to fork at keeps the transcript.
+  @backlog @mc @plugin-codex
+  Scenario Outline: A busy Codex thread with no native turn to fork at is forked from its transcript
+    Given "f1" is a fork of "t1" on "codex" at a finished run, and "t1" is working on a later run
+    And <obstacle>
+    When the user sends "Try again" to "f1"
+    Then "f1" starts from a transcript of the history it shows
+    And the transcript holds nothing that was rolled back
+
+    Examples:
+      | obstacle                                                       |
+      | the finished run never became a turn of Codex's conversation   |
+      | "t1" was rolled back past the finished run before "f1" started |
+
+  # Upstream #37955: Claude can copy a conversation up to a message while a later turn runs, so only
+  # the other providers still hand a busy thread's fork a transcript.
+  @mc @plugin-claude @backlog
+  Scenario: A fork of a running Claude thread is forked by Claude itself
+    Given "t1" finished run 1 on "claudeAgent" and run 2 is still running
+    And "f1" is a fork of "t1" at run 1
+    When the user sends "Try again" to "f1" on "claudeAgent"
+    Then Claude forks the conversation of "t1" at the end of run 1, with nothing of run 2 in it
+    And no transcript is handed over
+    And run 2 of "t1" goes on undisturbed
 
   # ClaudeAdapterV2.ts resolveClaudeForkCursor, CodexAdapterV2.ts resolveCodexForkBoundary:
   # a native fork needs the provider's own mark for the run it forks at.
@@ -456,6 +493,24 @@ Feature: Forking a thread and merging work back
     When the user deletes the source thread
     Then the referenced files remain intact so the live fork can still render them
     And once the last live fork referencing them is also deleted, the files are cleaned up
+
+  # Upstream #32255: only direct forks were counted, so a fork of a fork lost the files, and files
+  # kept for a fork were never freed once it went.
+  @mc @backlog @priority-high
+  Scenario: A fork of a fork keeps the files of its deleted ancestors
+    Given "second" is a fork of "first", which is a fork of "source"
+    And "second" shows a picture attached in "source"
+    When the user deletes "first" and then "source"
+    Then the picture still opens in "second"
+    When the user deletes "second"
+    Then the picture's file is removed
+
+  # Upstream #32255: a fork that raced its source's deletion still went through.
+  @mc @backlog
+  Scenario: A thread being deleted cannot be forked
+    Given the user is deleting "source"
+    When a fork of "source" is started before the deletion has finished
+    Then the fork is refused, saying "source" was deleted
 
   # Upstream #36657: retained forks keep inherited shell item counts after source deletion.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui

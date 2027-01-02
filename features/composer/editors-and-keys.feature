@@ -1,4 +1,12 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29663
+#   https://github.com/pingdotgg/t3code/pull/38943
+#   https://github.com/pingdotgg/t3code/pull/32404
+#   https://github.com/pingdotgg/t3code/pull/37495
+#   https://github.com/pingdotgg/t3code/pull/37498
+#   https://github.com/pingdotgg/t3code/pull/37292
+#   https://github.com/pingdotgg/t3code/pull/37183
+#   https://github.com/pingdotgg/t3code/pull/38414
 #   https://github.com/pingdotgg/t3code/pull/28308
 #   https://github.com/pingdotgg/t3code/pull/36574
 #   https://github.com/pingdotgg/t3code/pull/36436
@@ -509,6 +517,20 @@ Feature: Editing the draft
     Then that line is no longer a bullet
     And no new bullet is started
 
+  # Upstream #38414: a line written below a list was sent as part of the list's last item.
+  @backlog @desktop @mobile
+  Scenario Outline: A paragraph written after a <list> list is sent after the list
+    Given the draft has a <list> list ending in the item "ship it"
+    When the user leaves the list, writes "Thanks" below it and sends the message
+    Then the sent message shows "Thanks" as a paragraph of its own after the list
+    And "ship it" is still the list's last item
+
+    Examples:
+      | list     |
+      | numbered |
+      | bulleted |
+      | task     |
+
   @desktop
   Scenario: Enter in the middle of a list item splits it in two
     Given the draft reads "- milk and eggs" with the caret before "and"
@@ -983,6 +1005,20 @@ Feature: Editing the draft
       | one file and no text                      | (1 file)                            |
       | one image, one file and no text           | (2 attachments)                     |
 
+  # Upstream #32404: a stashed prompt cut in the middle of an emoji ended in a broken character.
+  @desktop @backlog @priority-low
+  Scenario: A stashed prompt's listing is cut before an emoji, not through it
+    Given the user stashed a prompt with an emoji across its 90th character
+    When the user opens the stash
+    Then the listing ends with the last whole character before the emoji and "…"
+
+  # Upstream #37498: a stashed prompt that mentioned a thread was listed with the mention's raw link, cutting off the rest.
+  @backlog @desktop @priority-low
+  Scenario: A stashed prompt names the threads and machines it mentions
+    Given the user stashed "Pick up where", a mention of the thread "Release notes" and "stopped"
+    When the user opens the stash
+    Then the prompt is listed as "Pick up where Release notes stopped"
+
   @backlog @desktop @priority-low
   Scenario: The stash is worked from the keyboard
     Given the user stashed "first idea" and "second idea" and the stash is open
@@ -1134,6 +1170,15 @@ Feature: Editing the draft
     When the user types a comment on the line under it and sends the message
     Then the quote and the comment arrive as separate paragraphs
 
+  # Upstream #29663: a rule typed right under a line was sent so that Markdown read the line as a heading.
+  @desktop @backlog
+  Scenario: A horizontal rule typed under a line is sent as a rule
+    Given rich text editing is on
+    When the user types "Please review the changes", then "---" on the next line, then "Then run the tests" and sends the message
+    Then the sent message shows the first line as text, a rule, and the last line
+    And the agent receives an empty line before "---"
+    And a draft reopened with such a rule has the caret where the user left it
+
   @backlog @shared
   Scenario: Composer suggestions are usable with a screen reader
     Given a screen reader is running
@@ -1179,6 +1224,21 @@ Feature: Editing the draft
     Then the draft reads "rename _old_name_ to new_name"
     And nothing in it is italic
 
+  # Upstream #37495: a reopened draft turned the underscores of non-Latin names into emphasis and sent the wrong names.
+  @backlog @desktop @priority-high
+  Scenario Outline: A name with an underscore survives reopening the draft
+    Given rich text editing is on
+    And the draft reads "<text>"
+    When the app is restarted and the user types "!" at the end of the draft
+    Then the draft reads "<text>!"
+    And nothing in it is italic
+
+    Examples:
+      | text                            |
+      | переименуй файл_один и файл_два |
+      | 重命名 文件_一 和 文件_二       |
+      | rename file_one and file_two    |
+
   # Upstream #18786: a bare marker without a space was taken for an empty list item and deleted.
   @shared @backlog-mobile @priority-low
   Scenario: Enter after a number with no space keeps it
@@ -1194,6 +1254,14 @@ Feature: Editing the draft
     Then the empty composer shows the predicted next message as a hint, with Tab to take it
     And Tab puts it in the draft to edit or send, and Escape dismisses it
     And no suggestion shows while a question or approval waits, or for an agent's delegated thread
+
+  # Upstream #37292: Codex imitated the notice of a finished delegated task, with an invented result, as the next prompt.
+  @backlog @mc @plugin-codex @priority-low
+  Scenario: A suggestion that imitates a delegated task's notice is not offered
+    Given "Suggest next prompt" is on in Labs
+    And a Codex turn was started by the notice that a delegated task finished
+    When Codex predicts a next message that begins "Delegated task"
+    Then no suggestion is offered
   # Upstream #22997: completing a list marker inside existing text kept a paragraph on screen
   # while the draft saved a list.
   @backlog @desktop
@@ -1224,10 +1292,24 @@ Feature: Editing the draft
 
   # Upstream #26172: Linux middle-click paste ignored gtk-enable-primary-paste across composer, terminal and preview.
   @backlog @desktop
-  Scenario: Middle-click paste on Linux follows gtk-enable-primary-paste
-    Given the user runs HAL-C2 on Linux with "gtk-enable-primary-paste" turned off
+  Scenario: Middle-click paste on GNOME follows gtk-enable-primary-paste
+    Given the user runs HAL-C2 on GNOME with "gtk-enable-primary-paste" turned off
     When the user middle-clicks in the composer, terminal or a preview page after selecting text
     Then the primary selection is not pasted
+
+  # Upstream #38943: GNOME's setting is off by default on other desktops too, where no app follows it.
+  @backlog @desktop
+  Scenario Outline: GNOME's middle-click paste setting counts only on GNOME
+    Given the user's Linux desktop is <desktop> and "gtk-enable-primary-paste" is off
+    When the user selects text and middle-clicks in the composer
+    Then <outcome>
+
+    Examples:
+      | desktop        | outcome                     |
+      | GNOME          | nothing is pasted           |
+      | Ubuntu's GNOME | nothing is pasted           |
+      | XFCE           | the selected text is pasted |
+      | KDE Plasma     | the selected text is pasted |
 
   # Upstream #27909: the composer suppressed arrow ligatures that sent messages displayed.
   @backlog @desktop @priority-low
@@ -1345,6 +1427,14 @@ Feature: Editing the draft
     When the user presses Up arrow in an empty composer to recall that prompt
     Then the recalled prompt restores both the thread mention and the machine mention as live references
     And stepping to a recalled prompt without mentions clears those attached references
+
+  # Upstream #37183: going back to edit a sent message dropped its thread and machine mentions.
+  @backlog @desktop
+  Scenario: Going back to edit a sent message keeps its thread and machine mentions
+    Given the user sent "Review" with a mention of the thread "Release notes" and of the machine "studio"
+    When the user chooses to edit from that message and the thread is rewound
+    Then the composer holds "Review" with both mentions as live references
+    And references that were already in the draft are kept once each
 
   # Upstream #28780: stashing a prompt that mentioned a machine dropped the environment context
   # on restore and left an empty draft behind; restoring a stash with a machine while answering

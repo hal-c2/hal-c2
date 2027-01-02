@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29658
+#   https://github.com/pingdotgg/t3code/pull/33115
+#   https://github.com/pingdotgg/t3code/pull/31763
 #   https://github.com/pingdotgg/t3code/pull/35781
 #   https://github.com/pingdotgg/t3code/pull/35778
 #   https://github.com/pingdotgg/t3code/pull/36716
@@ -183,6 +186,14 @@ Feature: Committing with written or generated messages
   Scenario: Leaving every file out disables committing
     When the user leaves every file out of the commit
     Then neither committing nor committing on a new branch is possible
+
+  # Upstream #29658: the checkboxes that leave files out of a commit had no names for a screen reader.
+  @desktop @backlog @priority-low
+  Scenario: A screen reader names the file each commit checkbox includes
+    Given "src/cart.ts" and "notes.txt" have changed and the user is choosing the files to commit
+    When a screen reader reads the choices
+    Then they are announced as "Include all files", "Include src/cart.ts" and "Include notes.txt", each with whether it is checked
+    And with one file left out "Include all files" is announced as mixed
 
   @desktop @tui
   Scenario: Cancelling the commit leaves everything as it was
@@ -422,6 +433,14 @@ Feature: Committing with written or generated messages
     Then the description file in the MC's temporary folder is gone
     And a description that cannot be written there fails the action with "Failed to write pull request body temp file."
 
+  # Upstream #31763: a glab installed from the Snap Store cannot read the temporary folder, so creating the merge request failed.
+  @mc @backlog
+  Scenario: A merge request is created when GitLab's command cannot read the MC's temporary folder
+    Given the "glab" on the MC's machine comes from the Snap Store and sees none of the MC's temporary files
+    When the user runs "Create MR"
+    Then the merge request is created with the whole written description
+    And a description the MC itself cannot read fails the action saying so, with no merge request made
+
   # mc/orchestration/text-generation.feature holds which pull request template the writer
   # is given, and which model writes commits, pull requests and branch names.
   @mc
@@ -570,6 +589,16 @@ Feature: Committing with written or generated messages
     When the user tries to commit
     Then the commit is refused naming the unresolved conflict markers
     But a resolved file that contains a standalone "=======" heading line is accepted for commit
+
+  # Upstream #33115: committing one file made git forget that another was conflicted, and the next
+  # commit of everything recorded its conflict markers.
+  @mc @backlog @priority-high
+  Scenario: Committing selected files keeps another file's conflict
+    Given applying a stash left "list.md" conflicted beside an ordinary change to "notes.md"
+    When the user commits only "notes.md"
+    Then the commit holds only "notes.md" and git still lists "list.md" as unmerged
+    When the user then commits everything
+    Then the commit is refused naming "list.md"
   # Upstream 49b858b807faf994569bd435c942abee478adcaf: selected-file commits resolved git's
   # index and object paths against the symlinked cwd instead of the physical path.
   @mc

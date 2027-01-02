@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/35189
 #   https://github.com/pingdotgg/t3code/pull/26433
 #   https://github.com/pingdotgg/t3code/pull/28319
 #   https://github.com/pingdotgg/t3code/pull/23519
@@ -688,6 +689,19 @@ Feature: Keybindings
       Given the composer has keyboard focus
       When the user presses mod+l
       Then the preview's address is not focused
+
+    # Upstream #35189: on a new, unsent thread the right panel's shortcuts were taken and then dropped.
+    @backlog @desktop
+    Scenario Outline: Right panel shortcuts work in a new thread before its first message
+      Given a new thread has no message yet and its right panel shows <tab>
+      When the user presses <key> with the right panel focused
+      Then <result>
+
+      Examples:
+        | tab        | key   | result                           |
+        | Files      | mod+f | the file search takes the typing |
+        | a web page | mod+r | the page reloads                 |
+        | a web page | mod+l | the address can be typed into    |
 
     # Upstream #33987: regenerating a thread's title gained a command the user can bind.
     @backlog @desktop

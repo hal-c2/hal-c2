@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38325
+#   https://github.com/pingdotgg/t3code/pull/37564
+#   https://github.com/pingdotgg/t3code/pull/38544
 #   https://github.com/pingdotgg/t3code/pull/35728
 #   https://github.com/pingdotgg/t3code/pull/36898
 #   https://github.com/pingdotgg/t3code/pull/30066
@@ -103,6 +106,15 @@ Feature: The MC's event store and projections
     When the agent reports an event
     Then the event is stored on a later try and the turn goes on
     And a write that fails for any other reason fails at once
+
+  # Upstream #38544: with four agents streaming, a write for another thread waited 25 seconds
+  # behind their updates.
+  @mc @backlog
+  Scenario: A backlog of agent updates does not hold up writes for other threads
+    Given the agents of four threads have sent updates faster than the store can save them
+    When the user sends a message in a fifth thread
+    Then the message is stored within a second, before the backlog is saved
+    And the updates of each of the four threads are saved in the order they came
 
   # A write that waited a minute for a busy disk exited the runtime making it, and
   # the run was abandoned as one whose session had ended.
@@ -383,6 +395,7 @@ Feature: The MC's event store and projections
     And a service that was disabled is not enabled
     And services for other homes are left alone
 
+  # Upstream #38325: that database is no longer offered for deletion while projects or threads in it are missing from the current one.
   # Upstream #20948 lets t3 doctor delete, by opt-in, the database T3 Code kept for rolling
   # back to before 0.1.0. The MC keeps no second database: what HAL-C2 moved in from lives in
   # the old home, which HAL-C2 never changes.
@@ -425,6 +438,14 @@ Feature: The MC's event store and projections
     Given an outside process holds an open read transaction on the MC SQLite database while the WAL exceeds its checkpoint threshold
     When the checkpoint worker cannot truncate the WAL because of that reader
     Then it releases writer admission so MC writes keep moving and retries checkpointing once the reader finishes
+
+  # Upstream #37564: every command line call took the database's write lock, and failed when the server held it for long.
+  @backlog @mc @priority-low
+  Scenario: A command that opens an up-to-date store does not wait for the running MC's writes
+    Given the running MC has been writing to its store for 10 seconds without a break
+    When a command line tool of the same release opens that store only to read
+    Then it starts without waiting for the write to end
+    And it does not fail because the database is locked
 
   # Upstream #35728: a slow database write no longer freezes the server.
   @backlog-desktop @backlog-mobile @mc @shared @priority-high

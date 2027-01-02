@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37457
+#   https://github.com/pingdotgg/t3code/pull/29861
 #   https://github.com/pingdotgg/t3code/pull/28454
 #   https://github.com/pingdotgg/t3code/pull/33151
 #   https://github.com/pingdotgg/t3code/pull/23856
@@ -74,6 +76,14 @@ Feature: Muse Code
     Given Muse Code offers the model "muse-wonder-full-1.0"
     When the user opens the model picker
     Then the model is listed as "Muse Wonder Full 1.0"
+
+  # Upstream #37457: models a provider stopped listing stayed in the picker for good.
+  @backlog
+  Scenario: A Muse Code refresh drops models Muse no longer lists
+    Given Muse Code listed "muse-old" earlier
+    When the MC reads Muse Code's models again and "muse-old" is not among them
+    Then "muse-old" is no longer offered
+    But a refresh that fails or finds Muse Code signed out leaves the models as they were
 
   Scenario: A Muse Code turn runs on the user's own installation
     Given Muse Code is installed and enabled
@@ -460,6 +470,14 @@ Feature: Muse Code
     Given Muse Code is installed and enabled
     When the user opens the model choices for generated text
     Then no Muse Code model is offered
+
+  # Upstream #29861: a failed Muse title or commit message says whether quota, sign-in or the request was the cause.
+  # Dropped: HAL-C2 never asks Muse Code to write text (the scenario above), so there is no failure to explain.
+  @dropped
+  Scenario: A title Muse Code could not write says why
+    Given Muse Code is chosen to write titles and its quota is used up
+    When a title is generated
+    Then the failure says the usage limit was reached, not that the user should sign in
 
   # features/settings/subagents.feature: the setting is not wired for Muse yet.
   @backlog @mc

@@ -1,4 +1,20 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39105
+#   https://github.com/pingdotgg/t3code/pull/39057
+#   https://github.com/pingdotgg/t3code/pull/39846
+#   https://github.com/pingdotgg/t3code/pull/39815
+#   https://github.com/pingdotgg/t3code/pull/39681
+#   https://github.com/pingdotgg/t3code/pull/39643
+#   https://github.com/pingdotgg/t3code/pull/39574
+#   https://github.com/pingdotgg/t3code/pull/39616
+#   https://github.com/pingdotgg/t3code/pull/37072
+#   https://github.com/pingdotgg/t3code/pull/38510
+#   https://github.com/pingdotgg/t3code/pull/36624
+#   https://github.com/pingdotgg/t3code/pull/37950
+#   https://github.com/pingdotgg/t3code/pull/37676
+#   https://github.com/pingdotgg/t3code/pull/37674
+#   https://github.com/pingdotgg/t3code/pull/37361
+#   https://github.com/pingdotgg/t3code/pull/38749
 #   https://github.com/pingdotgg/t3code/pull/29409
 #   https://github.com/pingdotgg/t3code/pull/36703
 #   https://github.com/pingdotgg/t3code/pull/36685
@@ -165,6 +181,14 @@ Feature: Viewing and editing files
     When the user previews an EPUB that shows "&amp;" inside CDATA
     Then the example reads "&amp;" exactly as written
 
+  # Upstream #36624: a literal "<!DOCTYPE html>" in a listing was erased, and a literal "<!ENTITY"
+  # made the whole book unreadable.
+  @backlog @desktop @mobile @priority-low
+  Scenario: EPUB examples of document declarations are shown as written
+    When the user previews an EPUB whose code listings show "<!DOCTYPE html>" and "<!ENTITY name 'x'>"
+    Then both listings read exactly as written
+    And a book that declares entities of its own is still refused
+
   # Upstream #36613: open colon-number project folders correctly in VS Code.
   @mc @desktop @backlog-desktop @priority-low
   Scenario: VS Code opens a folder whose name ends in a colon and digits
@@ -195,6 +219,13 @@ Feature: Viewing and editing files
   Scenario: Notebook errors omit terminal colour codes
     When the user previews a saved IPython traceback with ANSI colours
     Then the error text is readable without the escape sequences
+
+  # Upstream #39643: only errors were cleaned; a command's coloured output still showed the codes.
+  @backlog @desktop @mobile @priority-low
+  Scenario: A notebook's printed output omits terminal colour codes
+    When the user previews a saved notebook whose cell printed coloured test results
+    Then the results are readable without the escape sequences
+    And a code split over two saved pieces of the output is left out too
 
   Rule: Reading
 
@@ -406,6 +437,15 @@ Feature: Viewing and editing files
       When the user chooses "~" in its path
       Then the files panel shows the project's folder "~"
 
+    # Upstream #38510: a path starting with "~\" showed the home folder's file, but saving wrote a new file in the project.
+    @backlog @shared
+    Scenario: A path that starts with "~\" is the home folder's file
+      Given the home folder on a Windows machine holds ".claude/CLAUDE.md"
+      When the user opens "~\.claude/CLAUDE.md" in the files panel
+      Then the path shown is "~", ".claude" and "CLAUDE.md", as for "~/.claude/CLAUDE.md"
+      And the file can be edited or not just as "~/.claude/CLAUDE.md" can
+      And nothing the user types is written to a file in the project
+
 
     # Upstream #15045: a host folder gets a file tree of its own
     @shared @backlog @priority-low
@@ -547,6 +587,13 @@ Feature: Viewing and editing files
       When the user opens "docs/manual.pdf"
       Then it shows its first page at the default zoom
 
+    # Upstream #38749: a PDF was the one file the desktop's panel offered no way to save.
+    @backlog @desktop
+    Scenario: A PDF open in the file panel can be saved to the user's computer
+      Given the user has "docs/report.pdf" open in the file panel
+      When the user saves the file
+      Then "report.pdf" is saved on the user's computer, unchanged
+
     @desktop @mobile
     Scenario: Media files of a thread on another machine are previewed
       Given the thread is on another machine of the cluster
@@ -665,6 +712,16 @@ Feature: Viewing and editing files
         | README.md       |
         | data/orders.csv |
         | public/index.html |
+
+    # Upstream #37072: a page that follows the light or dark appearance but names no background showed
+    # light text on white in the dark appearance.
+    @backlog @desktop
+    Scenario: A rendered page that names no background can be read in the dark appearance
+      Given the app is in the dark appearance
+      And "report.html" follows the appearance and sets no background of its own
+      When the user opens "report.html"
+      Then its light text is shown on a dark background
+      And a page that knows no dark appearance still shows black text on white
 
     # The same renderer draws diagrams in pages and replies
     # (features/space/markdown.feature, features/timeline/markdown.feature).
@@ -1283,6 +1340,28 @@ Feature: Viewing and editing files
       Then the keyboard is in the file
       And pressing Ctrl+F searches "src/cart.ts"
 
+    # Upstream #37674: after a find with matches, each letter typed in the file moved the keyboard back to the find bar.
+    @backlog @desktop @priority-high
+    Scenario: Typing in a file with its find bar open stays in the file
+      Given the user searched "src/cart.ts" for "total" and the find bar shows matches
+      When the user clicks an empty line of "src/cart.ts" and types "xyz"
+      Then "xyz" is written on that line
+      And the find bar still reads "total"
+
+    # Upstream #37676: the find bar's invisible full width swallowed clicks on the lines beside it.
+    @backlog @desktop
+    Scenario: Code beside a file's find bar can be clicked
+      Given the find bar of "src/cart.ts" is open over the end of its second line
+      When the user clicks the start of the second line and types "x"
+      Then "x" is written there
+
+    # Upstream #37361: returning to an open file's tab showed the file from its first line.
+    @backlog @desktop
+    Scenario: A file's tab keeps its place while another file is shown
+      Given the user scrolled "src/cart.ts" to line 200 and then opened "src/tax.ts" in a tab of its own
+      When the user goes back to the tab of "src/cart.ts"
+      Then "src/cart.ts" is shown at line 200
+
     # Upstream #34578: VS Code split the SSH destination at a "+" in the user name.
     @backlog @desktop @priority-low
     Scenario: A remote workspace opens in VS Code for an SSH user whose name has a plus
@@ -1384,6 +1463,21 @@ Feature: Viewing and editing files
       When the user selects all and copies
       Then the clipboard receives the entire file's contents rather than only the visible lines
 
+    # Upstream #39681: the selection keeps its start also when the button is let go while the lines are changing.
+    # Upstream #39574: a selection dragged past the lines on screen stopped growing, and only part of
+    # it was copied.
+    @backlog @desktop
+    Scenario Outline: A selection dragged <direction> through a long file keeps everything between its ends
+      Given a file of 1,000 lines is open for editing
+      When the user drags a selection from line <start> to line <end>, scrolling as they go, and lets go
+      Then every line from 65 to 645 is selected
+      And copying copies all of them
+
+      Examples:
+        | direction | start | end |
+        | down      | 65    | 645 |
+        | up        | 645   | 65  |
+
     # Upstream #33956: Find in a long PDF waited until every page was scanned before jumping to the first match.
     @backlog @desktop
     Scenario: Find in a long PDF jumps to the first match before scanning the rest
@@ -1392,12 +1486,33 @@ Feature: Viewing and editing files
       Then the viewer jumps to the first match as soon as it is found
       And the search status continues to show "Searching..." until the full scan finishes with the final count
 
+    # Upstream #39616: with word wrap on, find stopped further from the match the more wrapped lines
+    # came before it.
+    @backlog @desktop
+    Scenario: Find in a long wrapped file brings the match into view
+      Given a file of 4,000 lines is open with word wrap on and most of its lines wrap
+      When the user finds "maximum" and goes on to the match on line 3,512
+      Then line 3,512 is in view with the match marked
+
     # Upstream #35666: PDF preview only mounted one viewport of pages below the visible bottom instead of two.
     @backlog @desktop @priority-low
     Scenario: PDF preview prerenders pages two viewports below the visible area
       Given the user is reading a multi-page PDF in the file viewer
       When the viewer renders the visible pages
       Then pages up to two full viewports below the visible bottom are prerendered ahead of scrolling
+
+    # Upstream #39105: pages went black while the panel was resized or the zoom changed.
+    @backlog @desktop
+    Scenario Outline: PDF pages stay visible while their size changes
+      Given the user is reading a PDF in the file viewer
+      When the user <changes the size>
+      Then every page on screen keeps showing its content throughout
+      And the pages are sharp again once the size has settled
+
+      Examples:
+        | changes the size            |
+        | drags the edge of the panel |
+        | zooms in several steps      |
 
     # Upstream #36466: copying a selection or Select All in a virtualised file preview dropped
     # off-screen lines or altered LF/CRLF/CR line endings.
@@ -1407,6 +1522,14 @@ Feature: Viewing and editing files
       When the user selects across scrolled lines or chooses Select All and copies
       Then the clipboard receives the exact selected lines with their original line endings intact
 
+    # Upstream #39057: a selection was lost once both of its ends had scrolled out of sight.
+    @backlog @desktop
+    Scenario: A selection in a long file survives scrolling away and back
+      Given the user selected the first ten lines of a long file in the file preview
+      When the user scrolls to the end of the file and back to its start
+      Then the same ten lines are still selected
+      And copying puts those ten lines on the clipboard
+
     # Upstream #34569: an HTML file outside the workspace turned blank with "Not Found" in the
     # preview after an agent replaced it atomically with a new inode.
     @backlog @desktop
@@ -1414,6 +1537,16 @@ Feature: Viewing and editing files
       Given an HTML report outside the workspace is open in the file preview
       When an agent atomically replaces that file on disk and the workspace updates
       Then the preview renews its file URL and displays the updated HTML instead of "Not Found"
+
+    # Upstream #37950: each tool call of an agent reloaded the open HTML file, which flashed white and
+    # went back to its top.
+    @backlog @desktop
+    Scenario: An HTML preview keeps its place and does not flash while the agent works
+      Given the user scrolled far down "report.html" in the file viewer
+      When an agent runs commands in the workspace that leave "report.html" alone
+      Then the preview shows the same part of the page throughout
+      And it is never blank
+      And when an agent changes "report.html" the new page opens at the same place
 
     # Upstream #36738: semicolon-separated CSV files were always split on commas, scrambling rows
     # with decimal commas such as "1;2,5".
@@ -1430,6 +1563,14 @@ Feature: Viewing and editing files
       Given an RTF file containing named space, hyphen and joiner control words
       When the user previews the RTF file
       Then the rendered preview preserves those characters without merging words
+
+    # Upstream #39846: files written by older Mac programs were refused or read with the wrong
+    # letters.
+    @backlog @desktop @priority-low
+    Scenario: RTF previews read files written in Mac Roman
+      Given an RTF file that declares Mac Roman and spells "Café crème" in it
+      When the user previews the file
+      Then the preview reads "Café crème"
 
     # Upstream #29802: PDF find did not match curly apostrophes or quotation marks when the user
     # typed straight quotes.
@@ -2323,6 +2464,13 @@ Feature: Viewing and editing files
       Given the user opened an attachment as a rendered page an hour ago
       When the user switches to its source
       Then the source is shown without the user reconnecting
+
+    # Upstream #39815: an open PDF attachment was loaded again after every command.
+    @backlog @desktop
+    Scenario: An open attachment is not loaded again while the agent works
+      Given the user opened the attached "report.pdf" and scrolled to its fourth page
+      When the agent finishes a command
+      Then the fourth page stays in view and the document is not loaded again
 
     @desktop
     Scenario: A page that cannot be read as text can still be shown rendered

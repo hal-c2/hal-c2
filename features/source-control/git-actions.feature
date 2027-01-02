@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39305
+#   https://github.com/pingdotgg/t3code/pull/38182
+#   https://github.com/pingdotgg/t3code/pull/32705
 #   https://github.com/pingdotgg/t3code/pull/29651
 #   https://github.com/pingdotgg/t3code/pull/34324
 #   https://github.com/pingdotgg/t3code/pull/24473
@@ -247,6 +250,14 @@ Feature: Recommended git action and the git menu
     When the user runs the recommended git action from the phone
     Then the changes are committed, pushed and a pull request is opened
 
+  # Upstream #38182: the phone called a pushed branch with no pull request up to date and offered nothing.
+  @backlog @mobile
+  Scenario: The phone offers a pull request for a branch that is already pushed
+    Given the checkout is clean and pushed, and ahead of the default branch with no pull request
+    When the user looks at the thread's git actions on the phone
+    Then the recommended action is "Create PR"
+    And on the default branch it is not offered
+
   @desktop
   Scenario: A new pull request can be viewed from its result
     Given the checkout has uncommitted changes on a feature branch with a remote
@@ -263,6 +274,22 @@ Feature: Recommended git action and the git menu
     When the user creates a pull request
     Then the action is reported as having created a pull request for "feature/tax"
     And no link to it is offered
+
+  # Upstream #32705: work that had already reached the remote was reported as "Action failed" when
+  # another program held git's index for the status read that followed.
+  @mc @shared @backlog
+  Scenario Outline: <Action> that went through is reported as done when the status after it cannot be read
+    Given the checkout has work on "feature/tax" to share
+    And another program locks git's index as soon as the push lands
+    When the user runs "<action>"
+    Then the action is reported as having pushed to "feature/tax"
+    And a pull request it opened is still linked
+
+    Examples:
+      | Action                      | action            |
+      | A push                      | Push              |
+      | A commit and push           | Commit & push     |
+      | A commit, push and new PR   | Commit, push & PR |
 
   @desktop
   Scenario: An action with nothing to do says why
@@ -301,6 +328,13 @@ Feature: Recommended git action and the git menu
     When the user goes from "Deploy" to "Docs" and runs "Commit, push & PR"
     Then the commit, push and pull request are made in the "feature/docs" worktree
     And its progress and result are shown on "Docs"
+
+  # Upstream #39305: the message of a commit that failed was filled in for another checkout.
+  @backlog @shared
+  Scenario: The message of a failed commit stays with its checkout
+    Given a commit with the message "Describe tax" failed in the "feature/tax" worktree
+    When the user goes to the thread "Docs" and starts a commit
+    Then the commit message for the "feature/docs" worktree is empty
   # Upstream #24473: a commit waiting on its generated message resumed on a branch another
   # client had switched to, and Commit & push pushed that branch.
   @mc @priority-high

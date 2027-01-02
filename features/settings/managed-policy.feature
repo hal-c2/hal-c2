@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39415
 #   https://github.com/pingdotgg/t3code/pull/27197 (T3 Code's managed policy: loading, settings overlay, limits)
 #   https://github.com/pingdotgg/t3code/pull/30973
 #   https://github.com/pingdotgg/t3code/pull/29915
@@ -171,6 +172,15 @@ Feature: Managed policy
         | webhook tasks          | no scheduled task can be started by a webhook      |
         | browser cookie import  | the preview cannot import cookies from a browser   |
         | telemetry              | no product events or traces are sent               |
+
+    # Upstream #39415: an administrator can keep a machine's local servers from every other machine.
+    @backlog @mc @desktop
+    Scenario: A policy that closes local servers to other machines wins over the user's setting
+      Given the user's setting lets other machines reach this machine's local servers
+      And the policy turns that off
+      When another machine asks to reach a local server of this machine
+      Then the request is refused
+      And the setting shows as off, cannot be changed and says the organization manages it
 
     @mc @desktop
     Scenario Outline: The policy controls updates

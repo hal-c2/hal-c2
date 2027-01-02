@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23932
+#   https://github.com/pingdotgg/t3code/pull/28029
+#   https://github.com/pingdotgg/t3code/pull/36499
+#   https://github.com/pingdotgg/t3code/pull/31279
 #   https://github.com/pingdotgg/t3code/pull/36268
 #   https://github.com/pingdotgg/t3code/pull/31747
 #   https://github.com/pingdotgg/t3code/pull/35117
@@ -198,6 +202,20 @@ Feature: Launching a thread with its first message
     Then the run is failed because the worktree setup stopped
     And that thread's setup reads as failed, to be retried
 
+  # Upstream #36499: a run stayed on "Preparing workspace" for good when the call that made it was
+  # cut off.
+  @backlog @mc @priority-high
+  Scenario Outline: A run is prepared even when <caller> is gone
+    Given <caller> asked for new work in a new worktree
+    When its request is cut off right after the run was recorded
+    Then the worktree is still prepared and the run starts
+
+    Examples:
+      | caller                           |
+      | an agent launching a thread      |
+      | an agent delegating a task       |
+      | a client that lost its connection |
+
   @mc
   Scenario Outline: A worktree setup that ended early can be retried after <what happened>
     Given a launched thread's first run is preparing its worktree
@@ -295,6 +313,16 @@ Feature: Launching a thread with its first message
     When the user chooses Retry
     Then the preparation runs again for the same run, reusing a worktree the failed attempt created
 
+  # Upstream #28029: a setup that failed on a full disk stayed "preparing" until the MC was restarted.
+  @mc @backlog @priority-high
+  Scenario: A workspace preparation that fails on a full disk ends once there is space again
+    Given the MC's disk fills up while the setup script of a launched thread runs
+    And the setup script fails and the MC cannot record it
+    When disk space is freed
+    Then the run fails with "Workspace preparation failed" without restarting the MC
+    And a message queued behind it runs
+    And a user who stops the run before that ends it as stopped
+
   # Upstream #29563: `t3 thread start` without --title cut the first line at 80 UTF-16 units,
   # so an emoji at the cut left half a character, stored as U+FFFD.
   @mc
@@ -334,6 +362,20 @@ Feature: Launching a thread with its first message
       | existing     | asked              |
       | werkstatt    | werkstatt/baseline |
       | foo/bar      | foo                |
+
+  # Upstream #31279: a launch on a new worktree naming a branch that already exists was accepted and failed afterwards.
+  @mc @backlog
+  Scenario Outline: A worktree launch refuses a branch name that is already taken
+    Given the project "shop" has the local branch "feature/taken", <where>
+    When an agent or the command line launches a thread in "shop" in a new worktree on the branch "feature/taken"
+    Then the launch is refused saying the branch already exists, and to pick another name or leave it out
+    And no thread is created
+
+    Examples:
+      | where                              |
+      | checked out in another worktree    |
+      | checked out in the project folder  |
+      | not checked out anywhere           |
   # Upstream #30802: running hal-c2 thread start or list from inside a git worktree failed to find the parent project.
   # The MC's command line has no `thread list`, so this is `thread start`'s project lookup, which
   # `thread send` and `thread wait` share.
@@ -347,6 +389,25 @@ Feature: Launching a thread with its first message
       | setup                                                                              | outcome                                                                 |
       | "shop" is registered as a project and its worktree is not separately registered    | the command resolves to "shop"                                          |
       | both "shop" and one of its worktrees are separately registered as projects         | the command reports the matching projects and asks the user to pick one |
+
+  # Upstream #23932: the command line could pick a provider and model for a new thread but not the model's options.
+  @mc @backlog
+  Scenario: A thread started from the command line can choose its model's options
+    When the operator runs "hal-c2 thread start" for "shop" with "--provider codex --model gpt-6.1-sol --option reasoningEffort=high --option fastMode=false"
+    Then the thread runs on that model with high reasoning effort and fast mode off
+
+  # Upstream #23932: options that make no sense are refused before anything is started.
+  @mc @backlog @priority-low
+  Scenario Outline: Model options the command line cannot use are refused
+    When the operator runs "hal-c2 thread start" for "shop" with "<flags>"
+    Then the command fails with one line saying <reason>
+    And no thread is created
+
+    Examples:
+      | flags                                                                          | reason                                       |
+      | --option effort=high                                                           | options need a provider and a model          |
+      | --provider codex --model gpt-6.1-sol --option effort                           | "effort" is not written as id=value          |
+      | --provider codex --model gpt-6.1-sol --option effort=low --option effort=high  | "effort" is given more than once             |
   # Upstream #34529: CLI thread commands treated a stale server-runtime.json from a dead server as
   # live and failed with a connection error instead of reporting no server is running.
   @mc

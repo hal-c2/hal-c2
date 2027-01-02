@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39491
+#   https://github.com/pingdotgg/t3code/pull/38210
+#   https://github.com/pingdotgg/t3code/pull/31798
+#   https://github.com/pingdotgg/t3code/pull/37821
+#   https://github.com/pingdotgg/t3code/pull/37812
+#   https://github.com/pingdotgg/t3code/pull/36199
 #   https://github.com/pingdotgg/t3code/pull/29378
 #   https://github.com/pingdotgg/t3code/pull/24245
 #   https://github.com/pingdotgg/t3code/pull/24275
@@ -73,6 +79,20 @@ Feature: Attachments and assets served by the MC
   Scenario: A link that is not an upload URL is refused
     When the client sends bytes to an asset URL as if it were an upload URL
     Then the MC refuses it as not an upload URL
+
+  # Upstream #37812: clients accept only addresses on the server's own asset and upload routes.
+  @shared @backlog
+  Scenario Outline: A client follows only the MC's own file addresses
+    Given an MC answers a request for <address> with <answer>
+    When the client reads the answer
+    Then the client refuses it and sends nothing there
+
+    Examples:
+      | address           | answer                                     |
+      | an asset URL      | an address on another host                 |
+      | an asset URL      | a path that is not one of its asset paths  |
+      | an upload URL     | an address on another host                 |
+      | an upload URL     | a path that is not one of its upload paths |
 
   @mc
   Scenario: Sending a message claims its uploads into the thread
@@ -240,6 +260,12 @@ Feature: Attachments and assets served by the MC
       | whose data is not valid base64                              |
       | whose decoded size differs from its declared size           |
 
+  # Upstream #31798: a pasted image whose base64 text held a tab or a form feed was refused as invalid.
+  @backlog @mc @priority-low
+  Scenario: A pasted image whose base64 text is broken up by white space is accepted
+    When the client sends a message with a pasted image whose base64 text holds spaces, line breaks, tabs and form feeds
+    Then the image is stored with the thread byte for byte
+
   @mc
   Scenario: A message sent again does not store its pasted images twice
     Given the client sent a message with a pasted image
@@ -322,6 +348,16 @@ Feature: Attachments and assets served by the MC
       | "disguised.png", a link to the text file "secret.txt" |
       | "secret.%70ng", a text file                        |
       | "secret.png#private.txt", a text file              |
+
+  # Upstream #39491: a link named like a document was served as the kind of file it points at.
+  @backlog @mc @priority-high
+  Scenario: A project file that is a link is previewed only if its target can be
+    Given the project has "report.pdf", a link to the script "run.sh", and "guide.pdf", a link to a real PDF
+    When the client asks for a preview URL for each
+    Then the MC refuses the one for "report.pdf"
+    And the one for "guide.pdf" serves the PDF
+    When "guide.pdf" is made to point at "run.sh"
+    Then its URL does not serve "run.sh"
 
   # Legacy: packages/shared/src/imageDimensions.ts, apps/server/src/assets/AssetAccess.ts (readImageDimensionsFromHeader)
   @mc
@@ -695,6 +731,20 @@ Feature: Attachments and assets served by the MC
     Then the MC serves "report.css"
     And "report.html" itself is served under the same URL
 
+  # Upstream #36199: a page's own video and audio files answered 404, so its players stayed empty.
+  @mc @desktop @mobile @backlog
+  Scenario Outline: A previewed page plays <kind> kept beside it
+    Given "report.html" in the project plays "<file>" from the folder beside it
+    When the user opens "report.html" in the preview
+    Then "<file>" plays in the page
+
+    Examples:
+      | kind  | file              |
+      | video | clips/demo.mp4    |
+      | video | clips/demo.webm   |
+      | audio | clips/theme.mp3   |
+      | audio | clips/theme.flac  |
+
   # Legacy: apps/server/src/assets/AssetAccess.ts (resolveAsset: dot segments, NUL, extension
   #   whitelist, canonical workspace containment)
   @mc @priority-low
@@ -711,6 +761,34 @@ Feature: Attachments and assets served by the MC
       | "notes.md", which is not a page, style, script, font or image |
       | a name containing a NUL character                |
       | "link.css", a link to a file outside the project |
+
+  # Upstream #38210: a report opened from a folder such as ".reports" showed Not Found, because the
+  # folder the user opened counted as hidden.
+  @backlog @mc @desktop @mobile
+  Scenario Outline: A page opened from a folder whose name starts with a dot is served
+    Given the project has the page ".reports/report.html", which refers to <file>
+    When the user opens ".reports/report.html"
+    Then the page is shown
+    And <file> is <served>
+
+    Examples:
+      | file                                                | served     |
+      | "report.css" beside it                              | served     |
+      | ".private/notes.js" below its folder                | not served |
+      | a link beside it that leads to a hidden file elsewhere | not served |
+
+  # Upstream #37821: the limits on a page's neighbours also hold for what a link in the project leads to.
+  @mc @backlog @priority-high
+  Scenario Outline: A page's neighbour that is a link is judged by the file it leads to
+    Given a signed URL for "report.html" in the project, beside "link.css", a link to "<target>" in the same project
+    When the client reads "link.css" under that URL
+    Then the MC <outcome>
+
+    Examples:
+      | target          | outcome              |
+      | styles/main.css | serves the style     |
+      | .env            | does not serve it    |
+      | notes.md        | does not serve it    |
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (draft-workspace-file; issueAssetUrl)
   @mc @priority-low

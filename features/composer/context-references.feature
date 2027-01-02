@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38323
+#   https://github.com/pingdotgg/t3code/pull/37054
+#   https://github.com/pingdotgg/t3code/pull/38096
+#   https://github.com/pingdotgg/t3code/pull/37579
+#   https://github.com/pingdotgg/t3code/pull/37827
+#   https://github.com/pingdotgg/t3code/pull/37768
+#   https://github.com/pingdotgg/t3code/pull/37165
+#   https://github.com/pingdotgg/t3code/pull/37243
+#   https://github.com/pingdotgg/t3code/pull/37179
+#   https://github.com/pingdotgg/t3code/pull/35306
 #   https://github.com/pingdotgg/t3code/pull/25445
 #   https://github.com/pingdotgg/t3code/pull/36435
 #   https://github.com/pingdotgg/t3code/pull/31593
@@ -231,6 +241,23 @@ Feature: Referencing files, skills, commands and context
     When the user chooses it
     Then the draft references pull request 42
 
+  # Upstream #37827: "(#" and "[#" did not offer pull requests, and the bracket was lost when one was chosen.
+  @backlog @shared
+  Scenario Outline: Pull requests are offered right after an opening bracket
+    Given the project's repository has pull request 42 "Fix login"
+    When the user types "see <bracket>#42"
+    Then pull request 42 is offered
+    When the user chooses it
+    Then the draft references pull request 42 with "<bracket>" kept in front of it
+    And a closing bracket typed after it stays too
+
+    Examples:
+      | bracket |
+      | (       |
+      | [       |
+      | {       |
+      | 【      |
+
   # Legacy: packages/shared/src/composerPullRequestMatches.ts (filterComposerPullRequestMatches)
   @backlog @desktop
   Scenario: A pull request typed in full is offered first even among many matches
@@ -311,6 +338,13 @@ Feature: Referencing files, skills, commands and context
     Then the draft references "Deploy the API" on "beast"
     And the message can be sent
 
+  # Upstream #37243: older settled threads of a linked machine were missing from the picker though older local ones were found.
+  @backlog @shared
+  Scenario: An older settled thread on another machine of the cluster is found by its title
+    Given the machine "beast" is in the MC's cluster and has the thread "Rotate the keys", settled so long ago that the thread list does not load it
+    When the user types "@Rotate" in a draft on this machine
+    Then "Rotate the keys" is offered as a thread on "beast"
+
   # Upstream #26201: a pasted or dropped reference to a cluster machine's thread stays a live reference.
   @backlog-desktop @backlog-mobile @shared
   Scenario: A reference to a thread on another machine of the cluster pastes as a live reference
@@ -380,12 +414,37 @@ Feature: Referencing files, skills, commands and context
     Then the draft carries the quoted paragraph
     And the user can add a comment to it
 
+  # Upstream #35306: the phone could not quote an agent's reply, nor edit or follow a quote.
+  @backlog @mobile
+  Scenario: The user quotes part of a reply on the phone
+    Given the user selected a sentence of the agent's reply on the phone
+    When the user cites it
+    Then the draft carries the sentence as a quote
+    And from the quote the user can write or change its comment, copy it, remove it or go to the reply
+    But a quote in a message already sent can only be read, copied and followed
+
+  # Upstream #35306: a quote of a repeated sentence pointed at whichever copy came first.
+  @backlog @mobile @priority-low
+  Scenario: Quoting a sentence that appears twice asks which one is meant
+    Given the agent's reply holds "Run the tests." in two places
+    When the user selects one of them on the phone and cites it
+    Then the user is asked which of the two it is, each shown in its surrounding text
+    And going to the quote's source leads to the one chosen
+
   # Upstream #13450: the keyboard returns to the draft after a quote's comment is saved.
   @desktop @backlog
   Scenario: Saving a quote's comment returns the keyboard to the draft
     Given the user is writing the comment on a quote in the draft
     When the user saves the comment
     Then the caret is in the draft right after the quote
+
+  # Upstream #37579: Tab and Enter after writing a quote's comment threw the comment and the quote away.
+  @backlog @desktop
+  Scenario: Tab from a quote's comment never lands on cancelling it
+    Given the user wrote "agreed" as the comment on a new quote
+    When the user presses Tab until saving is reached and presses Enter
+    Then the quote is in the draft with the comment "agreed"
+    And cancelling was not among the controls Tab went through, though Escape still cancels
 
   # Upstream #16828: cancelling left the space inserted with the quote, hiding the hint.
   @backlog @desktop
@@ -554,6 +613,29 @@ Feature: Referencing files, skills, commands and context
     Given "src/app.ts" and the folder "src/lib" are selected in the file tree
     When the user drags "src/app.ts" onto the composer
     Then the draft references "src/app.ts" and the folder "src/lib"
+
+  # Upstream #38096: Windows gives Explorer the file too, where only macOS did.
+  # Upstream #37768: file references in messages and the composer can be dragged into Finder on a Mac.
+  @desktop @backlog @priority-low
+  Scenario Outline: A file named in the conversation is dragged out into another app
+    Given <place> names the file "report.pdf" of a project on this machine
+    When the user drags it into the system's file manager or another app that takes files
+    Then that app receives a copy of the file
+    And the file stays in the project
+
+    Examples:
+      | place              |
+      | an agent's reply   |
+      | a sent message     |
+      | the draft          |
+
+  # Upstream #37768: only files on this machine can be dragged out.
+  @desktop @backlog @priority-low
+  Scenario: A file on another machine is not dragged out as a file
+    Given an agent's reply names a file of a project on another machine
+    When the user drags it out of the window
+    Then no file is handed to the other app
+    And clicking the file still opens it in HAL-C2
 
   @backlog @desktop
   Scenario Outline: A preview annotation is attached or sent
@@ -739,6 +821,15 @@ Feature: Referencing files, skills, commands and context
     When the user presses Down
     Then the first suggestion is highlighted
 
+  # Upstream #37179: in a short window the last suggestion stayed cut off and the first could end up above the screen.
+  @backlog @desktop
+  Scenario: Every suggestion can be reached in a short window
+    Given the user typed "@" and more files are suggested than fit above the composer
+    When the window is made so short that only a few suggestions fit
+    Then the whole suggestion list is inside the window
+    And scrolling brings the first and the last suggestion fully into view
+    And each of them can be chosen with a click
+
   @desktop @priority-high
   Scenario Outline: Enter or Tab takes the highlighted suggestion
     Given the user typed "@read" and "README.md" is highlighted
@@ -825,6 +916,15 @@ Feature: Referencing files, skills, commands and context
     And the user adds the skill "deploy" and asks for a rescan
     When the older scan finishes after the rescan
     Then the skill "deploy" is still offered
+
+  # Upstream #37165: skills a SessionStart hook linked into the folder were offered only in a later session.
+  @backlog @mc @shared @plugin-claude
+  Scenario: A skill that Claude's start hook adds is offered in the same session
+    Given the folder has a Claude SessionStart hook that links the skill "deploy" into ".claude/skills"
+    And "$dep" in the composer offers no skill yet
+    When Claude starts for the thread and the hook has run
+    Then "$dep" offers the skill "deploy" without a manual refresh
+    And a start that changes no skill makes no client read the skills again
 
   # Legacy: packages/client-runtime/src/providerSkills.ts (formatProviderSkillDisplayName)
   # Dropped: upstream #27741 replaced it, a skill is shown by its own name as written (the scenario below).
@@ -954,6 +1054,15 @@ Feature: Referencing files, skills, commands and context
     When the user types "@auth"
     Then the thread "Auth refactor" is offered before "auth.ts"
     And the thread the user is writing in is not offered
+
+  # Upstream #38323: side chats were left out of the mentions altogether.
+  @backlog @desktop @mobile
+  Scenario: Only the thread's own side chats are offered as mentions
+    Given "Plan billing" has the side chats "Slow build", already used, and "Slow tests", with no message yet
+    And another thread has the side chat "Slow login"
+    When the user types "@slow" in the composer of "Plan billing"
+    Then "Slow build" is offered
+    And "Slow tests" and "Slow login" are not
 
   # Legacy: packages/client-runtime/src/composerThreadItems.ts (matchComposerThreadItems)
   @backlog @desktop
@@ -1228,6 +1337,13 @@ Feature: Referencing files, skills, commands and context
     Given the command palette lists the thread "Fix login"
     When the user drags it onto the composer
     Then the draft references "Fix login"
+
+  # Upstream #37054: dragging a search result did nothing unless the sidebar already held the thread.
+  @backlog @desktop
+  Scenario: A thread found by searching can be dragged in even when the sidebar does not list it
+    Given the command palette finds the old thread "Fix login", which the sidebar has not loaded
+    When the user drags it onto the composer
+    Then the draft references "Fix login" by its title
 
   # Upstream #33440: saving and sending from an empty citation comment left the sent text in the
   # composer, so the next Enter sent it again.

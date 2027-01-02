@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38917
 #   https://github.com/pingdotgg/t3code/pull/31880
 #   https://github.com/pingdotgg/t3code/pull/30947
 #   https://github.com/pingdotgg/t3code/pull/36732
@@ -364,6 +365,14 @@ Feature: Drafting and sending a message
     And the prompt is empty
     When the user presses Enter in the composer
     Then the interrupted thread resumes
+
+  # Upstream #38917: an older server took Resume for an empty message, and the turn could not start.
+  @backlog @shared @priority-low
+  Scenario: Resuming a stopped thread on an MC from before Resume asks the agent to continue
+    Given a stopped thread is on an older MC that does not know Resume
+    When the user resumes the thread without writing anything
+    Then the agent is asked to continue where it left off
+    And no empty message appears in the thread
 
   # Upstream #30947: a send waiting on attachment uploads cleared the active composer when it
   # finished even if the user had already switched to another thread.

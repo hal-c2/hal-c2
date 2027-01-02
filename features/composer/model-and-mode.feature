@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37041
+#   https://github.com/pingdotgg/t3code/pull/37593
+#   https://github.com/pingdotgg/t3code/pull/37528
+#   https://github.com/pingdotgg/t3code/pull/31590
+#   https://github.com/pingdotgg/t3code/pull/37392
+#   https://github.com/pingdotgg/t3code/pull/33090
+#   https://github.com/pingdotgg/t3code/pull/38684
 #   https://github.com/pingdotgg/t3code/pull/35658
 #   https://github.com/pingdotgg/t3code/pull/36621
 #   https://github.com/pingdotgg/t3code/pull/27859
@@ -194,6 +201,14 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user opens the model picker
     And the user presses the shortcut for the second model
     Then the next turn runs on the second model listed
+
+  # Upstream #31590: a model its provider reported twice left blank rows and gaps in the number shortcuts.
+  @shared @backlog @priority-low
+  Scenario: A model its provider reports twice is listed once
+    Given a provider reports the models "alpha", "beta", "gamma", "gamma" and "delta"
+    When the user opens the model picker
+    Then "gamma" is listed once and no row is blank
+    And the number shortcuts count the rows shown, without gaps
 
   @desktop
   Scenario: The model picker shortcut opens and closes the model picker
@@ -471,6 +486,24 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And no base branch is chosen
     When the user tries to send the first message
     Then the user is asked to select a base branch
+
+  # Upstream #37041: the draft showed "main" as its base once the clone finished, yet sending still
+  # asked for a base branch.
+  @desktop @mobile @backlog
+  Scenario: A draft opened during a clone takes its base branch when the clone finishes
+    Given the user opened a new thread in new worktree mode while its repository was still being cloned
+    When the clone checks out "main"
+    Then the draft's base is the remote's "main" without the user choosing it
+    And sending starts a worktree from it
+
+  # Upstream #37392: with new worktrees as the default, a thread without a project could not be sent at all.
+  @backlog @desktop @priority-high
+  Scenario: A thread without a project needs no base branch
+    Given new threads start in a new worktree by default
+    And the folder for threads without a project is a Git repository with no commits
+    When the user starts a thread without a project and sends "hello"
+    Then "hello" is sent and the agent works in that folder
+    And the user is not asked to select a base branch
 
   # Upstream #13590: a thread whose worktree is still being checked out is in worktree mode.
   @desktop
@@ -759,6 +792,25 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then the model reads "kimi-k2 (Unavailable)"
     And the thread's model is not changed to another one
 
+  # Upstream #37528: the next message went out on the default model when Pi or an ACP agent left the chosen one out for a moment.
+  @backlog @desktop @priority-high
+  Scenario Outline: A model missing from <provider>'s list for a moment is still the one that runs
+    Given the thread runs on <provider> with a model and high effort the user chose
+    And <provider>'s latest list leaves that model out
+    When the user sends a message
+    Then the message asks for the chosen model with high effort, not the default one
+    And once the model is listed again it is no longer marked unavailable
+
+    @plugin-pi
+    Examples:
+      | provider |
+      | Pi       |
+
+    @plugin-acp-registry
+    Examples:
+      | provider     |
+      | an ACP agent |
+
   @backlog @desktop @priority-low
   Scenario: Several models are chosen for a new thread with Shift
     Given the project is a Git repository
@@ -840,6 +892,19 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | Extra High | Bars    | four bars                 |
       | Low        | Bars    | one bar                   |
       | Max        | Bars    | "Max"                     |
+
+  # Upstream #38684: Default drew as one bar, as Low does, and every real level sat a bar too high.
+  @shared @backlog @priority-low
+  Scenario Outline: An effort left to the provider is named, not drawn as its lowest level
+    Given the thread's model offers Default, Low, Medium, High and Extra High effort
+    And the effort display is set to "Bars"
+    When the user picks <effort> effort
+    Then the composer shows <shown> after the model
+
+    Examples:
+      | effort  | shown              |
+      | Default | "Default"          |
+      | Low     | one bar of four    |
 
   # Upstream #25869: the composer names the permissions only when they are not the user's
   # default; they change from the effort menu or the permissions key. HAL-C2 departs from
@@ -1102,6 +1167,23 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user switches from "opus" to "sonnet" and back
     Then "sonnet" was offered with low effort and "opus" is back at high effort
 
+  # Upstream #33090: going to another provider and back saved the thread's model without its effort.
+  @backlog @desktop @mobile
+  Scenario: Picking the thread's own model again brings back the thread's effort
+    Given the thread runs "Opus" at effort High, set from another device
+    And this device remembers no options for "Opus"
+    When the user picks a model on another provider instance and then "Opus" on the thread's own instance
+    Then the composer shows effort High
+    And the thread still runs "Opus" at effort High after the next send
+
+  # Upstream #33090: an unsent pick on an instance that was then turned off hid the thread's stored effort.
+  @backlog @desktop @mobile @priority-low
+  Scenario: Turning off the instance of an unsent pick shows the thread's own options again
+    Given the thread runs "Opus" at effort High
+    And the user picked a model on another provider instance without sending
+    When that instance is turned off in settings
+    Then the composer shows "Opus" at effort High
+
   # Upstream #21406: an existing thread on the phone hid accounts it could move to.
   @desktop @mobile
   Scenario: An existing thread offers every account its conversation can continue on
@@ -1251,3 +1333,12 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Given a thread has already started with a chosen provider model and traits
     When default composer models are seeded or refreshed
     Then the started thread keeps its selected model and traits instead of being overwritten by the seeded default
+
+  # Upstream #37593: a draft moved to another machine kept the first machine's model.
+  @backlog @desktop
+  Scenario: A new draft moved to another machine takes that machine's default model
+    Given "laptop" and "server" start new threads on different models
+    And the user started a draft on "laptop" without choosing a model
+    When the user moves the draft to "server"
+    Then the draft shows the model a new thread on "server" starts with
+    But a model the user chose for the draft is kept when the draft moves

@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37903
+#   https://github.com/pingdotgg/t3code/pull/38043
+#   https://github.com/pingdotgg/t3code/pull/31878
+#   https://github.com/pingdotgg/t3code/pull/31522
 #   https://github.com/pingdotgg/t3code/pull/35854
 #   https://github.com/pingdotgg/t3code/pull/13794
 #   https://github.com/pingdotgg/t3code/pull/21592
@@ -97,6 +101,21 @@ Feature: Installing and uninstalling
     When setup fails to update the service, or the user declines its restart
     Then the command it says to run next names the HAL-C2 home "/srv/sandbox"
 
+  # Upstream #31878: the other hints of setup and status dropped the home they were given, so
+  # following them changed the default home.
+  # Blocked: as above, on how a release reaches the user's machine.
+  @backlog @blocked @mc @priority-low
+  Scenario Outline: Every command <printed> suggests names the home it was given
+    Given the HAL-C2 home "/srv/sandbox" has a background service
+    When the user runs <printed> for that home
+    Then every command it suggests next names "/srv/sandbox"
+    And without a home of its own the commands are printed plain
+
+    Examples:
+      | printed |
+      | setup   |
+      | status  |
+
   # The legacy `hal-c2 uninstall` listed what it would remove and asked first; the MC's own command
   # removes only its service (#241).
   @mc
@@ -105,6 +124,15 @@ Feature: Installing and uninstalling
     When the user runs "hal-c2-mc uninstall"
     Then the background service is stopped and removed
     But the user's threads and settings are kept
+
+  # Upstream #38043: on Windows the uninstall said the runtime would be removed even when the program
+  # meant to remove it could not start.
+  # Dropped: `hal-c2-mc uninstall` removes only its service and leaves no cleanup for later (#241).
+  @dropped @mc @priority-low
+  Scenario: A Windows uninstall whose cleanup cannot start says so
+    Given Windows cannot start the program that removes the runtime folder
+    When the user uninstalls HAL-C2 from the command line
+    Then the command fails and tells the user to delete the remaining folder
 
   # Dropped: a release is one executable that installs its own service (docs/user/install.md); the
   # install script that said this is gone, and the guide lists the platforms with a build (#241).
@@ -304,6 +332,22 @@ Feature: Installing and uninstalling
     When the user looks at the command in Settings
     Then the settings say which "t3" a new terminal runs
     And Install is refused, naming that command
+
+  # Upstream #31522: an updated AppImage rewrites the command's launcher even with the local environment off.
+  # Dropped with the desktop's bundled command above: the hal-c2 command comes from the MC's install.
+  @dropped @desktop
+  Scenario: Opening the updated desktop app repairs its command with the local environment off
+    Given the command's launcher names an AppImage that an update removed, and the local environment is off
+    When the user opens the updated desktop app
+    Then the launcher names the app that is running
+
+  # Upstream #37903: the install command took a folder or a file that cannot run for another command ahead of its own.
+  # Dropped with the legacy install command: a release is one executable that installs its own service.
+  @dropped @mc
+  Scenario: Only something that runs counts as another command ahead on the PATH
+    Given a folder named "hal-c2" comes earlier on the PATH than the installed command
+    When the user installs the command
+    Then the install does not warn that another command runs instead
 
   @backlog @mc @priority-low
   Scenario: The background service on macOS needs Full Disk Access for protected folders

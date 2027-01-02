@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32047
+#   https://github.com/pingdotgg/t3code/pull/37233
 #   https://github.com/pingdotgg/t3code/pull/36368
 #   https://github.com/pingdotgg/t3code/pull/36355
 #   https://github.com/pingdotgg/t3code/pull/25193
@@ -72,6 +74,7 @@ Feature: Reattaching to terminals
       Then the client draws 50 columns and 15 rows, with nothing of the program cut off
       And opening the phone's keyboard tells the MC the room the phone has left
 
+    # Upstream #37233: two viewers of one terminal both answered Vim's questions, and the second answer was typed into the file.
     # Every client that shows a terminal answers a program that asks it something, such as
     # where the cursor is, and a second answer reads as typed text.
     @mc
@@ -138,6 +141,16 @@ Feature: Reattaching to terminals
       When the client's connection drops and comes back
       Then the terminal is sized to the pane as it is now
       And not to the size it had when it was first opened
+
+    # Upstream #32047: a size the server failed to take was never sent again while the connection
+    # stayed up, so the program kept wrapping at the old width.
+    @shared @backlog
+    Scenario: A terminal size that failed to reach the program is sent again
+      Given a client is attached to a running terminal
+      When the user narrows its pane and the MC fails that one resize
+      Then the client sends the pane's size as it is now once more
+      And the running program sees the narrower size
+      But a size that fails twice is not sent over and over
 
     # Upstream #18444: opening a closed terminal again on purpose still starts a new shell.
     # Legacy: apps/server/src/terminal/Manager.test.ts (keeps attach streams live when a terminal id is

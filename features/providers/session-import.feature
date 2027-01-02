@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37244
 #   https://github.com/pingdotgg/t3code/pull/27515
 #   https://github.com/pingdotgg/t3code/pull/19161
 #   apps/server-ex/lib/hal_c2/agent_sessions.ex (agentSessions.scan, agentSessions.import)
@@ -126,6 +127,15 @@ Feature: Importing native agent sessions
     Given a Gemini session imported as a thread
     When the user deletes the native session
     Then the user is told "Delete the imported HAL-C2 thread before deleting its native ACP session."
+
+  # Upstream #37244: a session HAL-C2 had started itself was listed as one not yet imported.
+  @backlog @desktop
+  Scenario: A native session that a HAL-C2 thread started is known as that thread's
+    Given a thread started by HAL-C2 runs the Gemini session "s1"
+    When the user lists the agent's native sessions
+    Then "s1" is offered to be opened as that thread, not to be imported
+    And importing "s1" makes no second thread
+    And "s1" cannot be deleted while that thread exists
 
   Scenario: A native session can be deleted once its thread is deleted
     Given a Gemini session imported as a thread

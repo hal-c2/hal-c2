@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39417
+#   https://github.com/pingdotgg/t3code/pull/39306
+#   https://github.com/pingdotgg/t3code/pull/38216
+#   https://github.com/pingdotgg/t3code/pull/38035
 #   https://github.com/pingdotgg/t3code/pull/36677
 #   https://github.com/pingdotgg/t3code/pull/33857
 #   https://github.com/pingdotgg/t3code/pull/34620
@@ -122,6 +126,7 @@ Feature: Queueing, steering and restarting
     And the running turn is interrupted
     And a run for "Now" starts when the interrupted run ends
 
+  # Upstream #38216: a provider picked while Claude works queues the message where the send was refused.
   # The provider a message names takes the thread over (provider-handoff.feature), so it
   # never joins a turn the previous provider runs.
   @mc
@@ -286,6 +291,33 @@ Feature: Queueing, steering and restarting
       | codex       |
       | claudeAgent |
 
+  # Upstream #39306: another agent's request reached the model as bare text, so agents took it for the
+  # user's own words.
+  @backlog @mc @priority-high
+  Scenario Outline: The model is told when a message is not from the user
+    Given <sender> sends "Please merge the PR now." to "t1"
+    When the message reaches the provider <how>
+    Then one line before it says that <named> sent it, not the user
+    And the message shown in "t1" has no such line
+
+    Examples:
+      | sender                          | how                                     | named                       |
+      | the agent of thread "caller"    | as a new turn                           | the agent of that thread    |
+      | the agent of thread "caller"    | as a steer into the running turn        | the agent of that thread    |
+      | the agent of thread "caller"    | in the history handed to a new provider | the agent of that thread    |
+      | a scheduled task                | as a new turn                           | a scheduled task            |
+
+  # Upstream #39306: a line before a slash command would stop the provider from seeing the command.
+  @backlog @mc
+  Scenario Outline: A message that needs no sender line reaches the model as written
+    When <message> is sent to "t1"
+    Then the provider receives exactly that text
+
+    Examples:
+      | message                                           |
+      | "Fix the tests" from the user                     |
+      | "/compact" from the agent of thread "caller"      |
+
   @mc
   Scenario: A queued message keeps its own run id and takes the next ordinal when it starts
     Given "t1" has a running turn and a queued message "Next" with ordinal 3
@@ -439,6 +471,15 @@ Feature: Queueing, steering and restarting
     And a delegated task finishes after "Next" was queued
     When the running turn completes
     Then "Next" starts before the turn carrying the task result
+
+  # Upstream #39417: messages queued during a compaction were overtaken by one sent after it.
+  @backlog @mc
+  Scenario: Messages another agent sends one after the other arrive in the order they were sent
+    Given the agent of "caller" sent "ALPHA" and then "BRAVO" to "t1" while "t1" was compacting
+    And the turn for "ALPHA" is running and could be steered
+    When the agent of "caller" sends "CHARLIE" to "t1"
+    Then "CHARLIE" is queued behind "BRAVO" instead of steering the running turn
+    And the provider receives "ALPHA", "BRAVO" and "CHARLIE" in that order
 
   # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
   @mc @priority-high
@@ -607,6 +648,16 @@ Feature: Queueing, steering and restarting
     And the user stopped the running turn of "t1"
     When a Claude background task of "t1" finishes and its wake is queued
     Then neither the wake nor "A" starts until the user resumes the queue
+
+  # Upstream #38035: a turn that failed held everything queued behind it, the agent's own report of a
+  # finished background task included, so its result was never shown.
+  @mc @backlog @priority-high
+  Scenario: A provider's wake queued behind a turn that fails still runs
+    Given "t1" has a running turn, and the user's message "A" is queued behind it
+    And a background task of "t1" finished and the provider's wake for it is queued too
+    When the running turn fails with the provider's error
+    Then a turn for the wake starts and the background task's result shows in "t1"
+    And "A" is held until the user resumes the queue
 
   @mc
   Scenario: A queued message that could not start says so in the timeline

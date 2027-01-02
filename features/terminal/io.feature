@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/34444
+#   https://github.com/pingdotgg/t3code/pull/37066
+#   https://github.com/pingdotgg/t3code/pull/37264
+#   https://github.com/pingdotgg/t3code/pull/37211
+#   https://github.com/pingdotgg/t3code/pull/37175
+#   https://github.com/pingdotgg/t3code/pull/37223
+#   https://github.com/pingdotgg/t3code/pull/37148
+#   https://github.com/pingdotgg/t3code/pull/37103
+#   https://github.com/pingdotgg/t3code/pull/37113
+#   https://github.com/pingdotgg/t3code/pull/37060
 #   https://github.com/pingdotgg/t3code/pull/36380
 #   https://github.com/pingdotgg/t3code/pull/31752
 #   https://github.com/pingdotgg/t3code/pull/21596
@@ -54,6 +64,7 @@ Feature: Terminal input and output
       When a client writes "echo hello" and a return
       Then every client attached to the terminal receives "hello"
 
+    # Upstream #37060: output that arrives within 2 ms of the last send goes out as one batch.
     @mc
     Scenario: Rapid output arrives in small batches instead of one event per byte
       Given a running terminal
@@ -203,6 +214,19 @@ Feature: Terminal input and output
       And it is never killed
       And the close finishes without waiting out the grace period
 
+    # Upstream #34444: "npm run dev &" kept running, and its port stayed taken, after its terminal was
+    # closed.
+    @mc @backlog @priority-high
+    Scenario Outline: Closing a terminal stops the jobs left in its background
+      Given a running terminal on Linux or macOS whose shell started a server in the background with <command>
+      When a client closes or restarts the terminal, or its thread is archived or deleted
+      Then the server <outcome>
+
+      Examples:
+        | command                 | outcome           |
+        | "npm run dev &"         | is stopped        |
+        | "nohup npm run dev &"   | goes on running   |
+
     # Legacy: apps/server/src/terminal/Manager.test.ts (scoped runtime shutdown stops active terminals
     #   cleanly)
     @mc
@@ -212,6 +236,14 @@ Feature: Terminal input and output
       Then each shell is asked to stop
       And the shell that ignores it is killed after the grace period
       And the MC does not wait for them longer than that
+
+    # Upstream #37113: a terminal closed just before shutdown kept its program running when that ignored the stop request.
+    @backlog @mc
+    Scenario: Stopping the MC finishes ending a terminal that was just closed
+      Given a client closed a terminal whose program ignores the stop request
+      And the grace period of that close has not run out
+      When the MC shuts down
+      Then that program is killed before the MC is gone
 
     @mc
     Scenario: Keystrokes sent just before a clear still reach the shell first
@@ -246,6 +278,14 @@ Feature: Terminal input and output
       Given a running terminal labelled "Terminal 1"
       When the user starts "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" in it
       Then its label becomes "Google Chrome"
+
+    # Upstream #37264: PowerShell's list of processes was read in the wrong encoding, so Dvořák.exe was labelled with replacement characters.
+    @backlog @mc @priority-low
+    Scenario: A Windows program with accented letters in its name is labelled by its name
+      Given the MC runs on Windows with a system code page that is not UTF-8
+      When "Dvořák.exe" runs in a terminal
+      Then the terminal's label becomes "Dvořák"
+      And a folder path with accented letters in a process's command line is read unchanged
 
     @mc
     Scenario: A terminal goes back to its number when the command finishes
@@ -441,6 +481,24 @@ Feature: Terminal input and output
       When the user then chooses "Paste" from the terminal's menu
       Then the shell receives "echo hi" a second time
 
+    # Upstream #37103: a large paste was refused whole and nothing reached the program.
+    @backlog @desktop
+    Scenario: A large paste from the keyboard reaches the program whole and in order
+      Given the clipboard holds more than 65,000 characters, emoji among them
+      When the user pastes into the terminal and goes on typing
+      Then the program receives the whole paste with no character cut in two
+      And what the user typed after it arrives after it
+      And a program that wants bracketed paste sees one paste
+
+    # Upstream #37103: the rest of an interrupted paste is dropped and said, never sent again.
+    @backlog @desktop @priority-low
+    Scenario: A large paste cut off by a lost connection is reported and not sent again
+      Given a large paste is still being sent to the terminal
+      When the connection to the MC is lost and comes back
+      Then the user is told the paste was cut off
+      And the rest of the paste is not sent
+      And what the user types next is not taken as part of the paste
+
     @desktop
     Scenario: Ctrl+C with nothing selected still interrupts the program
       Given nothing is selected in the terminal
@@ -480,6 +538,30 @@ Feature: Terminal input and output
         | Linux    | Ctrl+Left   | one word left            |
         | Linux    | Alt+Right   | one word right           |
         | Windows  | Ctrl+Right  | one word right           |
+
+    # Upstream #37175: with Num Lock off the keypad's arrows, Home, End and Delete sent nothing.
+    @backlog @desktop @priority-low
+    Scenario Outline: The keypad moves in the terminal while Num Lock is off
+      Given Num Lock is off
+      When the user presses keypad <key> in the terminal
+      Then the program receives <meaning>
+      And with Num Lock on it receives the character printed on the key
+
+      Examples:
+        | key     | meaning   |
+        | 8       | Up        |
+        | 1       | End       |
+        | 7       | Home      |
+        | 9       | Page Up   |
+        | decimal | Delete    |
+
+    # Upstream #37211: Ctrl+F3 reached an ncurses program as loose characters.
+    @backlog @desktop @priority-low
+    Scenario: F3 with a modifier is a function key in an ncurses program
+      Given an ncurses program has turned on keypad mode in the terminal
+      When the user presses Ctrl+F3
+      Then the program reads Ctrl+F3 as one function key
+      And a program that did not turn on keypad mode receives the key as it did before
 
     @desktop
     Scenario: Selecting with Shift and an arrow is left to the terminal
@@ -615,6 +697,22 @@ Feature: Terminal input and output
       Then the program receives the presses, motion and releases
       And no text is selected
 
+    # Upstream #37148: a click beside a tmux divider's drawn place missed it because the reported cell was worked out from a rounded cell size.
+    @backlog @desktop
+    Scenario: A program is told the cell drawn under the pointer
+      Given tmux shows two panes side by side and takes the mouse
+      And the font's cells are not a whole number of pixels wide
+      When the user drags the divider between the panes
+      Then the divider moves with the pointer
+      And letting go past the right edge reports the last column, not one beyond it
+
+    # Upstream #37223: old-style mouse reports lost the bytes that are not UTF-8 on their way to the program.
+    @backlog @mc @desktop @priority-low
+    Scenario: A click far to the right reaches a program that reads old-style mouse reports
+      Given a program asked for mouse reports in the original one-byte form
+      When the user clicks in column 100
+      Then the program receives the bytes for column 100 unchanged
+
     @desktop
     Scenario Outline: Holding a modifier selects text even while a program has the mouse
       Given a program in the terminal has asked to receive mouse events
@@ -747,6 +845,15 @@ Feature: Terminal input and output
       Then the cursor blinks
       When the terminal loses focus
       Then the cursor is drawn as an outline and does not blink
+
+    # Upstream #37066: programs that ask to hear about focus, such as vim and tmux, stopped hearing it.
+    @desktop @backlog
+    Scenario: A program that asks about focus is told when the terminal gains and loses it
+      Given the running program asked to be told about focus
+      When the user moves from the terminal to the composer and back
+      Then the program is told once that focus was lost and once that it was gained
+      When the program stops asking and the user moves away again
+      Then the program is told nothing
 
     @desktop
     Scenario: The cursor stays steady when the user prefers reduced motion

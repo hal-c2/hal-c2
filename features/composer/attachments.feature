@@ -1,4 +1,23 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39253
+#   https://github.com/pingdotgg/t3code/pull/32709
+#   https://github.com/pingdotgg/t3code/pull/38188
+#   https://github.com/pingdotgg/t3code/pull/38171
+#   https://github.com/pingdotgg/t3code/pull/38116
+#   https://github.com/pingdotgg/t3code/pull/32370
+#   https://github.com/pingdotgg/t3code/pull/37771
+#   https://github.com/pingdotgg/t3code/pull/37116
+#   https://github.com/pingdotgg/t3code/pull/32910
+#   https://github.com/pingdotgg/t3code/pull/38475
+#   https://github.com/pingdotgg/t3code/pull/37547
+#   https://github.com/pingdotgg/t3code/pull/38645
+#   https://github.com/pingdotgg/t3code/pull/38612
+#   https://github.com/pingdotgg/t3code/pull/38377
+#   https://github.com/pingdotgg/t3code/pull/38393
+#   https://github.com/pingdotgg/t3code/pull/38598
+#   https://github.com/pingdotgg/t3code/pull/38605
+#   https://github.com/pingdotgg/t3code/pull/38347
+#   https://github.com/pingdotgg/t3code/pull/38313
 #   https://github.com/pingdotgg/t3code/pull/36572
 #   https://github.com/pingdotgg/t3code/pull/36883
 #   https://github.com/pingdotgg/t3code/pull/35191
@@ -196,6 +215,22 @@ Feature: Attaching images and files to a message
     When more than 24 hours pass
     Then the MC discards the unclaimed upload
 
+  # Upstream #32910: a picture pasted into an old draft could not be sent once the server had cleaned up its copy.
+  @backlog @desktop @mobile @priority-high
+  Scenario Outline: Sending a draft whose upload has expired uploads it again
+    Given <draft> holds "shot.png", uploaded more than a day ago and cleaned up by the MC since
+    And "shot.png" is still on this device
+    When the user sends it
+    Then "shot.png" is uploaded again and goes with the message
+    And attachments the MC still has are not uploaded again
+    And if the upload fails the whole draft is kept and the user is told why
+
+    Examples:
+      | draft                              |
+      | a draft                            |
+      | an answer to the agent's question  |
+      | an edit of a queued message        |
+
   @desktop @mobile @priority-high
   Scenario: A failed upload blocks sending until it is retried or removed
     Given the upload of "design.pdf" failed
@@ -283,6 +318,14 @@ Feature: Attaching images and files to a message
     Then the text is inserted into the draft where it can be edited
     And nothing is attached
 
+  # Upstream #38475: text copied from Word also carries a picture of itself, and Paste as Text attached the picture.
+  @desktop @backlog
+  Scenario: Paste as Text takes the text when the clipboard also holds a picture
+    Given the clipboard holds "Hello from Word" and a picture of it
+    When the user pastes it with Paste as Text
+    Then "Hello from Word" is inserted into the draft
+    And no picture is attached
+
   @desktop
   Scenario: A Snap Shot attachment names the window it came from
     Given the draft carries a Snap Shot of the "Terminal" window titled "npm test"
@@ -300,6 +343,19 @@ Feature: Attaching images and files to a message
       | with the window's accessibility text           | the captured text                                  |
       | with accessibility elements that have no names | that the elements have no readable names or values |
       | without accessibility data                     | that the app did not provide accessibility data    |
+
+  # Upstream #37771: a Snap Shot can be copied into another composer with its accessibility text and app details.
+  @desktop @mobile @plugin-snapshot @backlog @priority-low
+  Scenario Outline: A Snap Shot is copied into another draft with what it captured
+    Given <place> carries a Snap Shot of the "Terminal" window with its accessibility text
+    When the user copies the Snap Shot and pastes it into another thread's draft
+    Then that draft carries the picture, the app and window it came from, and its accessibility text
+    And pasting it into another app gives the picture
+
+    Examples:
+      | place          |
+      | the draft      |
+      | a sent message |
 
   # Upstream #21356: a message whose context ran past 120,000 characters lost the paths of its
   # attachments, so the agent never learned about the files.
@@ -422,6 +478,14 @@ Feature: Attaching images and files to a message
     When the user looks at the message
     Then the photo is shown
     And it opens in the image viewer when the user clicks it
+
+  # Upstream #38188: HEIC files linked in a thread said "Image unavailable" on the desktop.
+  @backlog @desktop @priority-low
+  Scenario: A HEIC photo named in a reply opens in the viewer
+    Given an agent's reply links the file "IMG_4415.heic" of the project
+    When the user opens the link
+    Then the photo is shown at its full size
+    And opening it from the project's files shows it too
 
   @backlog @desktop @priority-low
   Scenario: A very large photo is scaled to a longest side of 2000 pixels before quality is given up
@@ -730,6 +794,14 @@ Feature: Attaching images and files to a message
       | handbook.epub   |
       | analysis.ipynb  |
 
+  # Upstream #39253: colour codes saved in a notebook's output split the words the agent read.
+  @backlog @mc @priority-low
+  Scenario: A notebook's saved output reaches the agent without its colour codes
+    Given "analysis.ipynb" holds saved output that prints "matplotlib==3.10.0" in two colours
+    When the user sends a message with "analysis.ipynb" attached
+    Then the agent's text for it reads "matplotlib==3.10.0"
+    And it holds no terminal colour codes
+
   # Upstream #30848: TextEdit ends each RTF paragraph with a backslash and a line break, which was
   # skipped, so the agent read the whole document as one run-on paragraph.
   @mc @priority-low
@@ -784,6 +856,69 @@ Feature: Attaching images and files to a message
       | a table of contents line "Intro" on page 3              | Intro 3  |
       | a paragraph "Fee $700" set with a tab stop on the ruler | Fee $700 |
 
+  # Upstream #32370: each chapter's hidden title was glued to its first line: "My Novel# Chapter One".
+  @mc @backlog @priority-low
+  Scenario: An e-book's text leaves out the titles its chapters do not show
+    Given the first chapter of "novel.epub" has the hidden title "My Novel" and starts with the heading "Chapter One"
+    When the user sends a message with "novel.epub" attached
+    Then the agent's text for "novel.epub" has "Chapter One" as a heading on a line of its own
+    And it does not hold the chapter's hidden title or metadata
+
+  # Upstream #38605: an RTF file's tracked deletions ran together with the text that replaced them.
+  # Upstream #38347: an RTF file's first-page, left and right headers and footers were read as body text.
+  # Upstream #38313: comments in an OpenDocument file ran into the body text the agent read.
+  @mc @backlog @priority-low
+  Scenario Outline: A document's text for the agent leaves out <hidden>
+    When the user sends a message with a "<file>" holding <hidden> attached
+    Then the agent's text for "<file>" holds the document's body
+    And it holds nothing from <hidden>
+
+    Examples:
+      | file        | hidden                                                     |
+      | minutes.odt | a reviewer's comment on the fee                            |
+      | figures.ods | a comment on a cell that shows no text                     |
+      | letter.rtf  | separate headers and footers for first, left and right pages |
+      | letter.rtf  | the tracked deletion "$500" before "$700"                  |
+
+  # Upstream #38393: a Word positional tab between a label and its value was dropped.
+  # Upstream #38598: an RTF file's column, page and section breaks were dropped, joining the words on each side.
+  @mc @backlog @priority-low
+  Scenario Outline: A <break> in a document keeps the words around it apart
+    When the user sends a message with a "<file>" that has a <break> between "North quota: 120" and "South quota: 240" attached
+    Then the agent's text for "<file>" has <separator> between "North quota: 120" and "South quota: 240"
+
+    Examples:
+      | break          | file         | separator    |
+      | column break   | report.rtf   | a line break |
+      | page break     | report.rtf   | a line break |
+      | section break  | report.rtf   | a line break |
+      | positional tab | invoice.docx | a tab        |
+
+  # Upstream #38377: a deck's sections list its slides again, and each listing was counted as another slide.
+  @mc @backlog @priority-low
+  Scenario: A PowerPoint deck with sections reaches the agent with each slide once
+    When the user sends a message with a "pitch.pptx" of two slides grouped in a section attached
+    Then the agent's text for "pitch.pptx" has slide 1 and slide 2 in order, each with its speaker notes
+    And it names no further slide and no missing slide
+
+  # Upstream #38612: a notebook's raw cells were labelled Markdown in the agent's text.
+  @mc @backlog @priority-low
+  Scenario: A notebook's raw cells reach the agent labelled as raw
+    When the user sends a message with an "analysis.ipynb" of a Markdown cell, a raw LaTeX cell and a code cell attached
+    Then the agent's text for "analysis.ipynb" labels the three cells markdown, raw and code
+    And the raw cell holds its LaTeX as written
+
+  # Upstream #38645: RTF files written for the Macintosh character set were misread or refused.
+  @mc @backlog @priority-low
+  Scenario Outline: An RTF file in the Mac Roman character set keeps its accented letters
+    When the user sends a message with a "readme.rtf" holding "Café Crème", declared as <charset>, attached
+    Then the agent's text for "readme.rtf" reads "Café Crème"
+
+    Examples:
+      | charset         |
+      | Macintosh       |
+      | code page 10000 |
+
   # Upstream #29827: Word keeps a text box's text twice, once for older readers, and the agent read
   # every line of it twice.
   @mc @priority-low
@@ -791,6 +926,19 @@ Feature: Attaching images and files to a message
     When the user sends a message with a "plan.docx" holding the text box "Deadline moved to Friday" attached
     Then the agent's text for "plan.docx" holds "Deadline moved to Friday" once
     And text a document keeps only for older readers still reaches the agent
+
+  # Upstream #38116: the position of a floating picture was read as text, so "42 EUR" reached the agent
+  # as "1905000-6350042 EUR".
+  @mc @backlog
+  Scenario Outline: A Word document's text leaves out how its objects are laid out
+    When the user sends a message with a "plan.docx" that reads "Total cost is 42 EUR." with <object> attached
+    Then the agent's text for "plan.docx" reads "Total cost is 42 EUR."
+
+    Examples:
+      | object                                            |
+      | a floating picture placed before "42"             |
+      | a centred picture sized relative to the page      |
+      | a citation field holding data of its own          |
 
   # Upstream #21458: a document whose text could not be extracted was dropped; it is still passed on as a file.
   @mc @priority-low
@@ -805,6 +953,13 @@ Feature: Attaching images and files to a message
     When the user sends a message with a "budget.xlsx" whose sheets are larger than the agent is given
     Then the agent's text for "budget.xlsx" ends where the limit was reached
     And it says once that the rest was left out
+
+  # Upstream #38171: the cut could fall inside an emoji and leave a broken character at the end.
+  @mc @backlog @priority-low
+  Scenario: A document's text is never cut inside a character
+    When the user sends a message with a notebook attached whose text reaches the limit in the middle of an emoji
+    Then the agent's text for it ends before that emoji
+    And everything ahead of the emoji is kept
 
   # Upstream #33092: sending waited for every attachment to finish uploading.
   @shared @backlog-desktop @backlog-mobile
@@ -821,6 +976,29 @@ Feature: Attaching images and files to a message
     When the upload of "design.pdf" fails
     Then the composer holds "review this" and "design.pdf" with a way to retry it
     And no turn starts
+
+  # Upstream #37547: Enter while a pasted image was still being compressed showed a notice and had to be pressed again.
+  @desktop @mobile @backlog @priority-high
+  Scenario: A message sent while its pasted image is still being prepared goes out with the image
+    Given the user typed "What is wrong here?" and pasted a large screenshot that is still being prepared
+    When the user sends the message before the screenshot is ready
+    Then nothing is sent until the screenshot is ready
+    And one message then goes out with the text and the screenshot, and the composer clears
+    And the user does not have to send it again
+
+  # Upstream #37547: a held send is given up when the image fails or the user changes the draft's mind.
+  @desktop @mobile @backlog
+  Scenario Outline: A message held for a pasted image is not sent when <change>
+    Given the user sent "What is wrong here?" while its pasted screenshot was still being prepared
+    When <change>
+    Then the held message is not sent
+    And "What is wrong here?" is still in its draft
+
+    Examples:
+      | change                                |
+      | the screenshot cannot be read         |
+      | the user removes the screenshot       |
+      | the user switches to another thread   |
   # Upstream #33949: an image whose thumbnail failed lost its preview while it was prepared.
   @backlog @shared @priority-low
   Scenario: An attached image keeps its preview while it is prepared
@@ -902,3 +1080,21 @@ Feature: Attaching images and files to a message
     Given the user pastes two images into the composer in quick succession while both are still preparing
     When the first image finishes preparing before or after the second
     Then the two inline image references appear in the composer in the order the user pasted them
+
+  # Upstream #32709: images added together were saved in the order they finished reading, so a
+  # before and after pair came back swapped and was sent that way.
+  @backlog @desktop @mobile
+  Scenario: Images in a draft keep their order across a restart
+    Given the user attached a large image and then a small one to a draft in one go
+    When the app is restarted
+    Then the draft shows the large image before the small one
+    And sending gives the agent the images in that order
+
+  # Upstream #37116: two different pictures of the same name, type and size were taken for one and the second was dropped silently.
+  @backlog @desktop @mobile @priority-high
+  Scenario: Two different pictures with the same name and size are both attached
+    Given the draft holds a pasted picture "image.png"
+    When the user pastes a different picture that is also named "image.png" and has the same size in bytes
+    Then the draft holds both pictures
+    When the user pastes the first picture again
+    Then the draft still holds two pictures

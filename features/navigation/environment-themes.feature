@@ -1,4 +1,13 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39217
+#   https://github.com/pingdotgg/t3code/pull/39126
+#   https://github.com/pingdotgg/t3code/pull/37781
+#   https://github.com/pingdotgg/t3code/pull/36724
+#   https://github.com/pingdotgg/t3code/pull/36680
+#   https://github.com/pingdotgg/t3code/pull/38150
+#   https://github.com/pingdotgg/t3code/pull/39296
+#   https://github.com/pingdotgg/t3code/pull/37843
+#   https://github.com/pingdotgg/t3code/pull/37981
 #   https://github.com/pingdotgg/t3code/pull/36696
 #   https://github.com/pingdotgg/t3code/pull/36656
 #   https://github.com/pingdotgg/t3code/pull/26324
@@ -94,15 +103,42 @@ Feature: Environment themes and the desktop shell theme
       Then the published themes together stay within 192 KB
       And the files that do not fit are not published
 
+    # Upstream #37781: the limit on theme CSS is 100,000 characters, and published themes together may take 2 MiB.
     # Upstream #36656: theme CSS raised its cap from 20,000 to 50,000 characters and derived the
     # per-file (316,384 bytes) and total published theme size limits from that cap.
     # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
     @dropped @mc @priority-low
-    Scenario: A published theme may include up to 50,000 characters of custom CSS
-      Given a theme definition carries up to 50,000 characters of custom CSS
+    Scenario: A published theme may include up to 100,000 characters of custom CSS
+      Given a theme definition carries up to 100,000 characters of custom CSS
       When the MC validates and publishes that theme
       Then the theme is accepted within the expanded per-file and total published size caps
-      And a theme whose custom CSS exceeds 50,000 characters is rejected
+      And a theme whose custom CSS exceeds 100,000 characters is rejected
+
+    # Upstream #39217: valid CSS was refused when a string held an escaped quote or "/*".
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @mc @priority-low
+    Scenario: Theme CSS that only quotes an import is accepted
+      Given a theme whose CSS holds the text "@import" inside a string with an escaped quote
+      When the MC validates and publishes that theme
+      Then the theme is accepted
+
+    # Upstream #36680: a theme could hold no picture larger than about 37 KB. Upstream shows it with CSS; here the clients draw it.
+    @backlog @mc @desktop @priority-low
+    Scenario: A picture beside a theme file is that theme's background
+      Given the themes folder holds "nightfall.json" and the 4K picture "nightfall.jpg"
+      When the user chooses "nightfall"
+      Then the conversation is drawn over that picture at its full size
+      And the picture is fetched apart from the theme, which is published as quickly as one without it
+      And a JPEG, PNG or WebP of up to 16 MB is taken, and a link to a file elsewhere is not
+
+    # Upstream #39296: theme CSS whose text held an escaped quotation mark was thrown away.
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @mc @priority-low
+    Scenario: A theme's custom CSS keeps text with escaped quotation marks
+      Given a theme's custom CSS adds the text "Theme preview: \"ready\""
+      When a client applies that theme
+      Then the text is shown with its quotation marks
+      And an address outside the theme is still refused
 
   Rule: Following published themes
 
@@ -113,6 +149,15 @@ Feature: Environment themes and the desktop shell theme
       Given the user selected the published theme "nightfall"
       When the server updates "nightfall"
       Then the app shows the updated colors
+
+    # Upstream #36680: replacing or deleting the picture shows at once.
+    @backlog @mc @desktop @priority-low
+    Scenario: A theme's background picture follows its file
+      Given the user chose the published theme "nightfall", which has a background picture
+      When the picture beside "nightfall" is replaced
+      Then the app shows the new picture without a restart
+      When the picture is deleted or the user chooses another theme
+      Then the app shows no background picture
 
     @desktop
     Scenario: Duplicating a published theme makes an independent copy
@@ -125,6 +170,14 @@ Feature: Environment themes and the desktop shell theme
       Given the user saved a custom theme with the id "nightfall"
       And the server publishes "nightfall"
       Then the app uses the user's saved "nightfall"
+
+    # Upstream #37981: a saved theme was drawn over the background picture of a published one with its id.
+    @backlog @desktop @priority-low
+    Scenario: A saved theme does not take the background picture of a published one
+      Given the user saved a custom theme with the id "nightfall" that has no background picture
+      And the server publishes "nightfall" with one
+      When the user chooses the saved "nightfall"
+      Then no background picture is shown
 
     @desktop
     Scenario: A theme that stops being published falls back to the standard theme
@@ -152,6 +205,14 @@ Feature: Environment themes and the desktop shell theme
       When the desktop app launches again before the MC finishes reconnecting
       Then the first painted frame already uses the cached "nightfall" theme palette
 
+    # Upstream #37843: a theme's background picture that failed to download once stayed missing.
+    @backlog @desktop @priority-low
+    Scenario: A theme's background picture that failed to download is tried again
+      Given the user chose a published theme with a background picture, and downloading the picture failed
+      Then the download is tried again after 1, 2, 4 and 8 seconds
+      And once more whenever the connection comes back, until the picture is shown
+      But choosing another theme stops the tries
+
     # Upstream #35247: agents can read available themes and styling guidance, publish or switch
     # environment themes and switch light/dark/system mode. Upstream's themes also carry custom styling
     # (CSS), which no HAL-C2 client can apply (#3981).
@@ -162,6 +223,16 @@ Feature: Environment themes and the desktop shell theme
       And applies a new theme with palette colors or switches to dark mode
       Then the theme is published on the MC and connected clients switch to it immediately
 
+    # Upstream #36724: an agent could switch to any theme but not back to the one HAL-C2 comes with.
+    @backlog @mc @desktop
+    Scenario: An agent switches back to the theme HAL-C2 comes with
+      Given an agent applied a theme of its own, "agent-look"
+      When the agent reads the server's themes
+      Then the theme HAL-C2 comes with is listed among them
+      When the agent applies it
+      Then connected clients switch to it
+
+    # Upstream #38150: "@import" written inside a string is text, not a load.
     # Upstream #35247: theme custom styling dropped remote URLs, @import, and image-set loads so an
     # imported theme or prompt-injected agent cannot exfiltrate screen state to another host.
     # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
@@ -298,6 +369,15 @@ Feature: Environment themes and the desktop shell theme
       When the server operator runs "hal-c2 theme set ~/themes/nightfall.json" with new colors
       Then the command fails
       And "nightfall" is still published with its earlier colors
+
+    # Upstream #39126: a folder with the theme's file name was moved away and its files went with it.
+    @backlog @mc @priority-low
+    Scenario: A folder with the theme's file name is left alone
+      Given the themes folder holds a folder named "nightfall.json" with the file "notes.txt" in it
+      When the server operator runs "hal-c2 theme set ~/themes/nightfall.json"
+      Then the command fails saying a folder is in the way
+      And "notes.txt" is still where it was
+      And no default is set
 
     @mc @priority-low
     Scenario: Setting a theme keeps the rest of the settings file

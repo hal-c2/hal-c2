@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37241
+#   https://github.com/pingdotgg/t3code/pull/37238
 #   https://github.com/pingdotgg/t3code/pull/25755
 #   https://github.com/pingdotgg/t3code/pull/24940
 #   https://github.com/pingdotgg/t3code/pull/23768
@@ -585,6 +587,21 @@ Feature: Usage and limits
         | 999,999     | 1M    |
         | 999,999,999 | 1B    |
         | -999,999    | -1M   |
+
+    # Upstream #37238: the chart said only its title to a screen reader, and shares showed only under the pointer.
+    @backlog @desktop @priority-low
+    Scenario: The usage chart and its breakdown bar can be read with a screen reader
+      Given usage is shown by provider for the last 30 days
+      When a screen reader reads the page
+      Then it reads each day's amount for each provider, and the day's total when there are several
+      And it reads each part of the cost by type with its amount and its share, once each
+
+    # Upstream #37241: all the totals of the page were read as one run of text.
+    @backlog @desktop @priority-low
+    Scenario: A screen reader moves through the usage totals one figure at a time
+      Given usage for the last 30 days is shown
+      When a screen reader moves through the totals, on the page and in a model's own figures
+      Then each figure is read with its own label, such as "Cached input, 1M"
 
     @desktop @backlog-desktop
     Scenario: The user chooses several environments to add up

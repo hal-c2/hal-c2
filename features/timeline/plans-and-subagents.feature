@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37289
+#   https://github.com/pingdotgg/t3code/pull/38763
+#   https://github.com/pingdotgg/t3code/pull/38724
+#   https://github.com/pingdotgg/t3code/pull/38368
+#   https://github.com/pingdotgg/t3code/pull/38320
 #   https://github.com/pingdotgg/t3code/pull/35333
 #   https://github.com/pingdotgg/t3code/pull/36334
 #   https://github.com/pingdotgg/t3code/pull/29637
@@ -855,6 +860,15 @@ Feature: Plans and subagents
     When the user stops it from the line
     Then the line goes away once "Tax tests" stops
 
+  # Upstream #38763: the line said Waiting and its details said Running about the same subagent.
+  @shared @backlog @priority-low
+  Scenario: The background work line and its details agree on a subagent
+    Given the turn finished and left the subagent "Tax tests" working
+    And the background work line says the thread is waiting on "Tax tests"
+    When the user opens the line's details
+    Then "Tax tests" is shown as waiting there too
+    And a command the agent did not say it waits on is shown as running
+
   @backlog-desktop @backlog-mobile @shared
   Scenario: A user who may only read a thread cannot stop its subagent from the background work line
     Given the turn finished and left the subagent "Tax tests" working for 40 seconds
@@ -919,6 +933,15 @@ Feature: Plans and subagents
     Then the timeline marks "Context handoff pending" before the next message is sent
     When the user picks the Codex model again
     Then the mark is gone
+
+  # Upstream #38320: steering a running turn onto another account dropped the handoff marker for good.
+  @backlog @mc @shared
+  Scenario: Steering a running turn onto another account keeps its handoff marker
+    Given a Codex turn is running on the account "Work" and the user picked the account "Personal"
+    And the timeline marks "Context handoff pending"
+    When the user steers the running turn
+    Then the turn goes on with the account "Personal"
+    And a context handoff from "Work" to "Personal" stays in the timeline ahead of the steering message
 
   # Upstream #19523: a stale draft showed a pending handoff to a provider the next send would
   # skip or refuse.
@@ -1384,12 +1407,21 @@ Feature: Plans and subagents
     Then each shows its status and elapsed time, its provider, account and model, and its workspace when that differs from the parent
     And progress or result takes up to three lines without hiding the status
 
+  # Upstream #38368: telling whether a subagent's task was a workflow script took exponentially long on divider comments.
+  @backlog @shared @priority-low
+  Scenario: A subagent's thread whose task opens with comment dividers opens at once
+    Given a provider's own subagent was given a task that opens with 40 lines of slashes
+    When the user opens the subagent's thread
+    Then its task is shown within a second and the app keeps responding
+    And the task is shown as a message, not as a workflow's script
+
   @backlog-desktop @backlog-mobile @shared
   Scenario: A subagent sent a follow-up shows as running
     Given a delegated subagent finished and the parent then sent it a long task
     When the user opens the thread's lineage
     Then the subagent is listed as running with its timer going, not as done
 
+  # Upstream #37289: the phone drew the OpenAI logo for a task on a machine it is not connected to.
   # Upstream #26434: a task delegated to another machine showed initials, since its own
   # driver is "remote"; the icon now comes from the provider on the machine it runs on.
   @backlog @shared
@@ -1420,6 +1452,15 @@ Feature: Plans and subagents
     When its provider later reports the model it runs on
     Then the subagent shows that model instead of "Not reported"
     And a known model is kept when a later update leaves the model out
+
+  # Upstream #38724: a subagent from a turn loaded later read "Not reported" though its model was known.
+  @backlog @mc @shared
+  Scenario: A subagent from earlier history keeps its model once that history is loaded
+    Given the first turn of a 13-turn thread ran a subagent on "Haiku 4.5"
+    And the client has loaded only the newest turns
+    When the user loads the earlier turns
+    Then that subagent is shown with "Haiku 4.5"
+    And a subagent record the client already had that is newer is kept
 
   @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A subagent's details show the effort and speed it was started with

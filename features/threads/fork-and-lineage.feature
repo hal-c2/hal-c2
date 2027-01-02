@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37390
+#   https://github.com/pingdotgg/t3code/pull/37395
 #   https://github.com/pingdotgg/t3code/pull/23753
 #   https://github.com/pingdotgg/t3code/pull/29285
 #   https://github.com/pingdotgg/t3code/pull/18603
@@ -120,6 +122,14 @@ Feature: Forking threads and merging work back
     When a client merges "Other work" back into "Plan billing"
     Then the merge is rejected because "Other work" is not a fork of "Plan billing"
 
+  # Upstream #37395: merging back was greyed out on a new fork and its reason could never be seen.
+  @backlog @desktop @priority-low
+  Scenario: A fork that has not run yet says why it cannot be merged back
+    Given "Try Stripe" is a fork of "Plan billing" and no turn has finished in it
+    When the user points at merging "Try Stripe" back
+    Then the user reads that a turn has to finish in the fork before it can be merged back
+    And choosing it does nothing
+
   @mc
   Scenario: A newer merge replaces one that has not been delivered
     Given "Try Stripe" was merged back into "Plan billing" but no message has been sent since
@@ -149,6 +159,14 @@ Feature: Forking threads and merging work back
     Given the environment rejects the fork
     When the user forks "Plan billing" from a response
     Then the user is told "Failed to fork this response."
+
+  # Upstream #37390: on the phone a fork the environment never answered ended without a word.
+  @backlog @mobile
+  Scenario: A fork the phone cannot confirm says so
+    Given the phone cannot reach the environment of "Plan billing"
+    When the user forks "Plan billing" from a response
+    Then the user is told the fork could not be confirmed
+    And is told to reconnect and check the thread list before trying again
 
   @backlog @mobile
   Scenario Outline: A response offers forking only when it can be forked

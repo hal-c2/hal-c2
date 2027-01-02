@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39557
+#   https://github.com/pingdotgg/t3code/pull/38926
+#   https://github.com/pingdotgg/t3code/pull/39554
+#   https://github.com/pingdotgg/t3code/pull/37638
 #   https://github.com/pingdotgg/t3code/pull/35768
 #   https://github.com/pingdotgg/t3code/pull/33214
 #   https://github.com/pingdotgg/t3code/pull/33389
@@ -284,6 +288,14 @@ Feature: Threads that work on or link pull requests
     When the user tries again and it fails because the fetch was refused
     Then the user is told the fetch was refused, with what to do about it
     And not the reason the first attempt failed
+
+  # Upstream #39554: the last error stayed when another pull request was chosen.
+  @backlog @desktop
+  Scenario: A checkout's failure is shown only with the pull request it belongs to
+    Given checking out pull request 42 failed and the user is told why
+    When the user enters pull request 43 instead
+    Then the failure of 42 is no longer shown
+    And a checkout of 42 that fails only after that is not shown with 43 either
 
   # Upstream #17725: Azure DevOps publishes only refs/pull/<n>/merge, never a head ref.
   @mc @priority-low
@@ -799,6 +811,14 @@ Feature: Threads that work on or link pull requests
     When the user links "https://gitlab.com/other/repo/-/merge_requests/1"
     Then the user is told no project in this environment can read "gitlab.com/other/repo"
 
+  # Upstream #37638: with no GitLab project, HAL-C2 asked for the merge request's own repository though any project there would do.
+  @backlog @mc @shared @priority-low
+  Scenario: Opening a merge request on a host without projects asks for any project there
+    Given no project of the environment is on "gitlab.com"
+    When the user opens merge request 4440 of "gitlab-org/cli"
+    Then the user is told that no project is on "gitlab.com" and that adding any project from it is enough
+    And after a project of another "gitlab.com" repository is added, merge request 4440 opens
+
   # Azure DevOps reads use the checkout's organization and project, not the
   # host's credentials, so there it takes a project of that repository.
   @desktop @mobile
@@ -989,6 +1009,13 @@ Feature: Threads that work on or link pull requests
     When the user chooses "Tax work"
     Then "Tax work" lists pull request 42
 
+  # Upstream #39557: a search without the accent hid the thread.
+  @backlog @desktop @priority-low
+  Scenario: The thread to link to is found without typing its accents
+    Given the thread "Café planning" is offered to link pull request 42 to
+    When the user searches the threads for "cafe"
+    Then "Café planning" is still offered, spelled as it is
+
   @desktop
   Scenario: A thread that already has the pull request cannot be chosen again
     Given pull request 42 is linked to "Tax work"
@@ -1121,6 +1148,21 @@ Feature: Threads that work on or link pull requests
     And it wakes the thread when a check fails, someone else comments or reviews, or it starts to conflict
     And it wakes the thread when the required checks pass only if the watch asked for that
     And each change is reported once
+
+  # Upstream #38926: a thread went to the inbox once the checks had finished, although its agent still
+  # had the pull request to merge. Only the agent knows who acts next.
+  @mc @shared @backlog
+  Scenario Outline: A watch keeps its thread working for as long as the agent needs the pull request
+    Given the agent of a thread watches pull request 42 <until>
+    When every check of pull request 42 has finished
+    Then the thread <section>
+    And watching pull request 42 again without saying how long changes nothing
+
+    Examples:
+      | until                                       | section                                                                     |
+      | without saying how long                     | leaves Working and comes back to the user                                   |
+      | until its checks finish                     | leaves Working and comes back to the user                                   |
+      | until it is merged                          | stays in Working until pull request 42 merges, closes or is no longer watched |
 
   # Upstream #24808: a delegated child's watch was refused, yet children kept calling it, so the
   # tools are now hidden from them; their parent owns the pull request.

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37152
 #   https://github.com/pingdotgg/t3code/commit/7bf2a43c09855965bf740f2f204809a2075bc807
 #   https://github.com/pingdotgg/t3code/pull/36626
 #   https://github.com/pingdotgg/t3code/pull/34446
@@ -382,6 +383,19 @@ Feature: Picking, switching and creating branches
       | words                         | branch                        |
       | fix/Añadir validación del café | fix/anadir-validacion-del-cafe |
       | Größe prüfen                  | groe-prufen                   |
+
+  # Upstream #37152: the letter ß was turned into a dash, which cut words in two.
+  # The scenario above still drops the letter ("Größe" becomes "groe"); this spells it out.
+  @backlog @mc @priority-low
+  Scenario Outline: The letter ß is written as ss in the name made for <what>
+    When the name for <what> is made from "<words>"
+    Then it is "<name>"
+
+    Examples:
+      | what                 | words                         | name                                  |
+      | a new branch         | Größe der Straße korrigieren  | grosse-der-strasse-korrigieren        |
+      | a new project folder | Straßenbahn Planer            | strassenbahn-planer                   |
+      | a scratch folder     | Straßenbahn GROẞ              | strassenbahn-gross                    |
 
   @backlog @desktop @priority-low
   Scenario: Typing a name with spaces still finds the branch that has dashes

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/29383
+#   https://github.com/pingdotgg/t3code/pull/38683
 #   https://github.com/pingdotgg/t3code/pull/36637
 #   https://github.com/pingdotgg/t3code/pull/33418
 #   https://github.com/pingdotgg/t3code/pull/27287
@@ -59,6 +61,19 @@ Feature: Thread titles
     When the user renames "Fix login" to "Fix OAuth login"
     Then the title stays "Fix login"
     And the user is told "Failed to rename thread"
+
+  # Upstream #38683: a fork renamed before its first message took that message as its title.
+  @mc @shared @backlog
+  Scenario Outline: A name given to a fork or side chat before its first message is kept
+    Given the user opened <thread> of "Fix login" and has sent nothing in it
+    When the user renames it to "Try passkeys" and sends its first message
+    Then it is still titled "Try passkeys" once the turn has finished
+    But one that was not renamed is titled from its first message
+
+    Examples:
+      | thread      |
+      | a fork      |
+      | a side chat |
 
   @backlog @desktop
   Scenario: Double-clicking a thread in the list renames it in place
@@ -184,6 +199,14 @@ Feature: Thread titles
     When the user asks for a new title for "Fix login" from its menu
     Then the row of "Fix login" shows that its title is being regenerated
     And it shows the new title once the regeneration ends
+
+  # Upstream #29383: on the desktop a title being regenerated was dimmed as if it were disabled.
+  @backlog @desktop @priority-low
+  Scenario: The desktop's thread list shows which title is being regenerated
+    When the user asks for a new title for "Fix login" from the thread list
+    Then the row of "Fix login" shows work under way on its title, not a title that is disabled
+    And a screen reader is told its title is being regenerated
+    And the row goes back to normal when the regeneration ends, also when the title stays the same
 
   @desktop @mobile
   Scenario: The title cannot be regenerated on an environment that needs an update

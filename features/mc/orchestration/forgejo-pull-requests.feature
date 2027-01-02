@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38211
 #   https://github.com/pingdotgg/t3code/pull/36387
 #   https://github.com/pingdotgg/t3code/pull/33675
 #   apps/server-ex/lib/hal_c2/pull_requests/forgejo.ex (summaries over Forgejo's REST API)
@@ -75,3 +76,12 @@ Feature: A thread hears about a pull request it owns on Forgejo
     And Forgejo answers requests for the old repository path with a 301 redirect to a relative "/api/v1/" path
     When the MC syncs the pull request
     Then the MC follows the redirect on the same Forgejo host and updates the pull request status
+
+  # Upstream #38211: one pull request with a description near 1 MB made the whole page of them unreadable,
+  # so the branch's own pull request was not found and Create PR was offered.
+  @mc @plugin-forgejo @backlog @priority-low
+  Scenario: A branch's pull request is found beside one with a huge description
+    Given another pull request of the Forgejo repository has a description of a million characters
+    When the MC looks up the pull request of the thread's branch
+    Then it is found
+    And an answer too large to read says so instead of calling it invalid

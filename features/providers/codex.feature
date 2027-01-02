@@ -1,4 +1,25 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39414
+#   https://github.com/pingdotgg/t3code/pull/37442
+#   https://github.com/pingdotgg/t3code/pull/39086
+#   https://github.com/pingdotgg/t3code/pull/25935
+#   https://github.com/pingdotgg/t3code/pull/39585
+#   https://github.com/pingdotgg/t3code/pull/38303
+#   https://github.com/pingdotgg/t3code/pull/23668
+#   https://github.com/pingdotgg/t3code/pull/38848
+#   https://github.com/pingdotgg/t3code/pull/38169
+#   https://github.com/pingdotgg/t3code/pull/38130
+#   https://github.com/pingdotgg/t3code/pull/38468
+#   https://github.com/pingdotgg/t3code/pull/37677
+#   https://github.com/pingdotgg/t3code/pull/39458
+#   https://github.com/pingdotgg/t3code/pull/32129
+#   https://github.com/pingdotgg/t3code/pull/33972
+#   https://github.com/pingdotgg/t3code/pull/29734
+#   https://github.com/pingdotgg/t3code/pull/37104
+#   https://github.com/pingdotgg/t3code/pull/38554
+#   https://github.com/pingdotgg/t3code/pull/38740
+#   https://github.com/pingdotgg/t3code/pull/34129
+#   https://github.com/pingdotgg/t3code/pull/35203
 #   https://github.com/pingdotgg/t3code/pull/35912
 #   https://github.com/pingdotgg/t3code/pull/35886
 #   https://github.com/pingdotgg/t3code/pull/35885
@@ -273,6 +294,16 @@ Feature: Codex
     Then the command's environment names "t1" as its thread
     And the shell environment the user set in Codex's config is kept
 
+  # Upstream #39414: only shell commands were told their thread, so an MCP server could not tell two apart.
+  @backlog
+  Scenario: An MCP server Codex starts for a thread knows which thread it belongs to
+    Given the user's Codex config has an MCP server "probe" that Codex starts as a program
+    And the Codex threads "t1" and "t2" share one Codex process
+    When the agents of "t1" and "t2" each call a tool of "probe"
+    Then the "probe" that answers "t1" has "t1" in its environment and the one that answers "t2" has "t2"
+    And what the user set for "probe" in Codex's config is kept
+    And an MCP server reached over HTTP is left as the user set it up
+
   # Upstream #29026: Codex ran the blocking thread wait inside Code Mode, where the model kept
   # working around the wait.
   # Upstream #29068: the direct-only server is named apart from the other HAL-C2 tools, and waits
@@ -421,6 +452,14 @@ Feature: Codex
     When a commit needs a message
     Then Codex writes it in a read-only sandbox
 
+  # Upstream #37442: Codex listed threads started here by their raw first message, whatever their title.
+  @backlog
+  Scenario: Codex's own list names a conversation by its thread's title
+    Given a Codex thread titled "Fix checkout"
+    When the user renames it "Fix checkout totals" while Codex is connected
+    Then Codex lists the conversation as "Fix checkout totals" without waiting for another turn
+    But a Codex that refuses the name does not hold up the turn and is given it again with the next one
+
   Scenario: Several Codex accounts share one Codex home
     Given a shared Codex home and a second Codex instance with its own shadow home
     When the user signs in to the second instance
@@ -493,6 +532,23 @@ Feature: Codex
     Given a Codex tool asks for access to "Linear"
     When the user declines
     Then the tool is told access was declined
+
+  # Upstream #37104: in full access Codex refused browser and app requests by itself before HAL-C2 saw them.
+  @backlog
+  Scenario: Full access lets Codex's browser and app requests through
+    Given a Codex thread in full access
+    When a Codex tool asks for access to a site or an app
+    Then the request is accepted without asking the user
+    And commands and file changes still run without approval
+    And in supervised mode the user is asked about the same request
+
+  # Upstream #37104: Codex's browser plugin saved a request HAL-C2 could not answer as the user's refusal of that site for the whole thread.
+  @backlog
+  Scenario: A Codex request HAL-C2 cannot answer is not taken for the user's refusal
+    Given a Codex tool asks for something in a form HAL-C2 cannot show
+    When HAL-C2 answers it
+    Then Codex is told the request was cancelled, not declined
+    And only a refusal by the user is told as declined
 
   Scenario: Codex exiting mid-turn is reported
     Given a Codex turn is running
@@ -898,6 +954,14 @@ Feature: Codex
       | is answered with HTTP 404       |
       | is still running at 45 minutes  |
 
+  # Upstream #38740: managed Codex versions piled up on disk the same way as Antigravity's.
+  @backlog @priority-low
+  Scenario: Updating the managed Codex removes the versions nothing runs
+    Given the MC has an older managed Codex on disk that no session runs
+    When a newer managed Codex is activated, or the MC starts
+    Then the older managed Codex is removed from disk
+    And a version a running session uses is kept
+
   # Upstream #30004: a raised managed Codex pin never reached existing installs, and the old
   # Codex compacted after every tool call on a model its catalog did not know.
   @priority-high
@@ -954,6 +1018,13 @@ Feature: Codex
     Then the ChatGPT sign-in ends as cancelled
     And no ChatGPT account was connected to the instance
     And the instance uses the Codex CLI's own login from then on
+
+  # Upstream #29734: a sign-in cancelled before the browser had opened kept its port, and the next one could not start.
+  @backlog @priority-low
+  Scenario: A ChatGPT sign-in cancelled while the browser is still opening does not block the next
+    Given the user started to connect ChatGPT to Codex and the browser has not opened yet
+    When the user cancels the sign-in and starts another at once
+    Then the second sign-in starts and can be completed
 
   # #3562: a ChatGPT sign-in cancelled from a client, or expired, while Codex checked the
   # account kept the login Codex had already written, so the user was signed in although
@@ -1155,6 +1226,14 @@ Feature: Codex
     When a Codex session starts
     Then Codex is started with the variable's arguments only
 
+  # Upstream #39458: the variable was trimmed first, which left a lone backslash at its end.
+  @backlog @mc @priority-low
+  Scenario: An escaped space at the end of the Codex launch arguments variable is kept
+    Given the MC's environment sets HAL_C2_CODEX_LAUNCH_ARGS to "--config /work/skills\ "
+    When a Codex session starts
+    Then the last argument Codex gets is "/work/skills "
+    But a variable of nothing but spaces leaves the instance's own arguments in use
+
   # The outline "Codex launch arguments apply wherever Codex is started" configures only
   # configuration arguments; this one adds a session-only flag. The MC already filters them
   # (HalC2.Codex.Provider.exec_args/1 from text_generation.ex); it waits for its steps.
@@ -1303,6 +1382,13 @@ Feature: Codex
       | opens a page             | the address of the page            |
       | looks for text in a page | the text and the page's address    |
 
+  # Upstream #39585: Codex repeats what it searched for in a second place, and both were listed.
+  @backlog @mc @priority-low
+  Scenario: A Codex web search lists each query once
+    When Codex searches the web for "World Cup ticket prices" and reports the same words as the search's query
+    Then the web search entry lists "World Cup ticket prices" once
+    And different queries of one search are all listed, in order
+
   @mc
   Scenario: Leaving auto mode on a Codex thread returns approvals to the user
     Given a Codex thread that ran a turn in auto mode
@@ -1345,12 +1431,50 @@ Feature: Codex
     And the user takes the reasoning level and service tier off the thread and sends again
     Then the next turn is sent to Codex at "high" with no service tier
 
+  # Upstream #38130: a speed changed with a steer waited for the thread's next run, which a /goal could
+  # put off for hours, while the composer showed the new speed at once.
+  # Upstream #38169: a speed picked without a message reaches Codex at once too.
+  @backlog @priority-high
+  Scenario Outline: A speed changed while Codex works holds from Codex's next turn
+    Given a Codex thread is working through a "/goal" on the "fast" service tier
+    When the user <change>
+    Then the running turn and its subagents go on
+    And the next turn Codex starts for the goal is on the standard tier
+    And a Codex too old to take the change keeps its turn, and a message sent with the change still reaches it
+
+    Examples:
+      | change                                                 |
+      | sets the speed to Standard and sends a message         |
+      | sets the speed to Standard without sending anything    |
+
+  # Upstream #38169: a turn retried because Codex was overloaded went back to the speed it began with.
+  @backlog
+  Scenario: A retried Codex turn keeps the speed the user changed to
+    Given a Codex turn began on the "fast" service tier and the user then set the speed to Standard
+    When Codex ends the turn because its servers are overloaded and it is retried
+    Then the retry is sent to Codex on the standard tier
+
   @mc
   Scenario: A Codex turn moved to another model says so
     Given a Codex turn is running
     When Codex reroutes the turn to "gpt-5.4-mini"
     Then the run records "gpt-5.4-mini" as the model it ran on
     And the thread shows the notice "This turn runs on gpt-5.4-mini, not the selected gpt-5.4."
+
+  # Upstream #34129: threads share one Codex session, so a thread with its own worktree looked as
+  # if it had moved folders, and changing its model interrupted its running turn.
+  @backlog @priority-high
+  Scenario Outline: Changing the model settings of a Codex thread in its own worktree keeps its turn running
+    Given a Codex thread in the project's own checkout has finished a turn
+    And a second Codex thread is running a turn in a worktree of its own
+    When the user <changes> in the second thread
+    Then the second thread's turn keeps running
+    And the choice applies from its next turn
+
+    Examples:
+      | changes              |
+      | picks another model  |
+      | turns Fast mode off  |
 
   # Behind a proxy (CLIProxyAPI and the like) Codex names the model it asked for, not the one
   # the upstream answered with. The proxy's response says which, but Codex does not pass it on.
@@ -1770,6 +1894,16 @@ Feature: Codex
     And its logs, memories and temporary files stay in its own home
     And everything else in the shared home is reached through links
 
+  # Upstream #23668: a second account lost Computer Use, Browser and every other plugin the Codex app
+  # bundles, which Codex trusts only under the home it runs in.
+  @mc @backlog
+  Scenario: A Codex account with its own home keeps the plugins bundled with the Codex app
+    Given the Codex app on the machine has added its bundled plugins to the shared Codex home
+    And a second Codex instance has its own shadow home
+    When a thread runs on the second instance
+    Then it has the same bundled plugins as a thread on the first
+    And a plugin source the user set in the instance's launch arguments is kept
+
   @mc
   Scenario: A Codex account's home repairs links that point to the wrong place
     Given a Codex instance's shadow home has a link that no longer points into the shared home
@@ -1837,11 +1971,28 @@ Feature: Codex
     Then reading the skills fails naming the project folder
     And the provider's status is not held up by it
 
+  # Upstream #33972: reading the skills of four folders started Codex four times and took 1.7 seconds instead of 0.14.
+  @backlog @priority-low
+  Scenario: Codex's skills for several folders are read from one Codex process
+    Given the user switches between threads in four folders within 30 seconds
+    When the MC reads the Codex skills of each folder
+    Then Codex was started once for the four reads
+    And a skill added to a folder is found by the next read of it
+    And that process is gone 30 seconds after the last read
+
   @mc
   Scenario: A slow model manifest does not delay Codex's status
     Given the model manifest cannot be fetched
     When the MC checks Codex
     Then Codex's status is reported from the manifest the MC already has
+
+  # Upstream #37677: each check of Codex killed the ssh Codex had started, leaving the SSH agent's prompt without its asker.
+  @backlog @priority-low
+  Scenario: Checking Codex lets the Git work Codex started finish
+    Given Codex reads a skill marketplace over SSH when it starts, and the SSH agent takes 10 seconds to answer
+    When the MC checks Codex
+    Then Codex's status is reported without waiting for that
+    And Codex is stopped only once its SSH connection has ended, or after a minute
 
   # Statuses are the MC's: broken, unsupported, graceful (shown as limited), supported or unknown.
   # Prereleases and versions no range names stay unknown.
@@ -1968,6 +2119,16 @@ Feature: Codex
     Then the goal shows as paused
     And a turn Codex starts for it later is stopped
 
+  # Upstream #25935: after the server died mid-goal Codex went on working by itself and changed files
+  # while the thread showed nothing.
+  @backlog @shared @priority-high
+  Scenario: A Codex goal still active after an MC restart is paused, not worked on unseen
+    Given the MC stopped without warning while a Codex thread was working toward a goal
+    When the MC starts again and Codex starts a goal turn no one asked for
+    Then that turn is stopped and the goal shows as paused
+    And the user's next message runs as an ordinary turn in the thread
+    And nothing more is done for the goal until the user resumes it
+
   # Upstream #25426: setting a Codex goal flashed "Goal paused", and its first turn got the bare objective.
   @priority-low
   Scenario: Setting a Codex goal starts work on it without a paused flash
@@ -2072,6 +2233,13 @@ Feature: Codex
     Given Codex is set to launch with "--oss --local-provider ollama --profile local"
     When the MC asks Codex for a thread title or a commit message
     Then Codex runs with those arguments
+
+  # Upstream #38848: options written without a space reached the conversation but not the title writer.
+  @mc @backlog @priority-low
+  Scenario: Text generated through Codex keeps launch arguments written without a space
+    Given Codex is set to launch with "-pwork -cmodel_provider=ollama"
+    When the MC asks Codex for a thread title or a commit message
+    Then Codex runs with the profile "work" and the model provider "ollama"
 
   # Upstream #32915: changing only the effort restarted the Codex session.
   @mc @plugin-codex
@@ -2323,6 +2491,37 @@ Feature: Codex
     When the MC runs Codex text generation for a title or commit message
     Then text generation completes without failing on the MCP server launch arguments
 
+  # Upstream #39086: launch arguments that turn on Codex's apps and plugins did so for titles too.
+  @backlog @priority-low
+  Scenario Outline: Codex's apps and plugins stay off while it writes titles and messages
+    Given Codex's launch arguments turn on its apps and plugins with <arguments>
+    When Codex writes a title for a new thread
+    Then the title writer runs with Codex's apps and plugins off
+    But a thread on that Codex has them on
+
+    Examples:
+      | arguments                                                           |
+      | "--enable apps --enable plugins"                                    |
+      | "--enable connectors --enable plugins"                              |
+      | "-c features.connectors=true -c features.plugins=true"              |
+
+  # Upstream #35203: titles, branch names, commit messages and pull request text written by Codex
+  # ran the user's own hooks, so asking for a label could start session automation.
+  @backlog
+  Scenario Outline: Codex runs none of the user's hooks while it writes <text>
+    Given the user's Codex config defines hooks
+    And Codex is set to launch with "--enable hooks"
+    When the MC has Codex write <text>
+    Then none of the user's hooks run
+    And a thread's own Codex session still runs them
+
+    Examples:
+      | text                            |
+      | a thread title                  |
+      | a branch name                   |
+      | a commit message                |
+      | a pull request's title and body |
+
   # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
   @mc @desktop @plugin-codex @backlog-desktop
   Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
@@ -2410,6 +2609,15 @@ Feature: Codex
       Then that context goes with it, cut to 16 KiB
       And a fork of the thread keeps it and a rollback past it drops it
 
+    # Upstream #38554: an app's report made during a turn missed a steer and arrived only with the next new turn.
+    @backlog @desktop @mobile
+    Scenario: What an MCP app reports during a Codex turn goes with a steer
+      Given a Codex turn is running in a thread with an open MCP app
+      And the user picked "BLUE-7731" in the app after the turn began
+      When the user steers the Codex turn asking what was picked
+      Then Codex is given "BLUE-7731" with the steering message
+      And Codex is not given the same report again with the next message
+
     @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app in a thread whose session stopped says so
       Given the Codex session of a thread with an MCP app has stopped
@@ -2439,6 +2647,14 @@ Feature: Codex
       Then the app is shown with its content
       And the app sees no cookies and keeps none it sets
 
+    # Upstream #32129: an app that fell back to a page it had built itself was shown as an empty box.
+    @backlog @desktop @mobile @priority-low
+    Scenario: An MCP app that shows a page it built itself is not blank
+      Given a Codex tool call returned an MCP app that cannot load its embedded address and falls back to a page it holds itself
+      When the user looks at the tool call
+      Then the app's own page is shown
+      And the app can still reach only the addresses it declared
+
     # Upstream #18548: an app went full screen on load and again right after the user left it.
     @backlog @desktop @mobile @priority-high
     Scenario: An MCP app goes full screen only after the user taps inside it
@@ -2448,6 +2664,14 @@ Feature: Codex
       When the user taps inside the app and it asks again
       Then the app opens full screen
       And the user can always leave full screen, and the app cannot go back without another tap
+
+    # Upstream #38303: on the desktop the way out of full screen lay under the window's own close button.
+    @backlog @desktop
+    Scenario: Leaving an MCP app's full screen never closes the window
+      Given an MCP app is full screen in a window that draws its own title buttons over the page
+      When the user presses the control that leaves full screen
+      Then the app is back in the thread and the window is still open
+      And the app's own header and page are not covered by the window's buttons
 
     # Upstream #17040: a short card left a large gap under a fixed 420 point frame.
     @backlog @mobile @priority-low
@@ -2467,6 +2691,17 @@ Feature: Codex
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app
       Then the thread resumes and the original operation succeeds without a second user action
+
+    # Upstream #38468: the thread came back in the folder of whichever thread had started the shared Codex
+    # process, and lost the MCP servers of its own project.
+    @backlog @desktop @mobile @priority-high
+    Scenario: A Codex thread resumed by its MCP app keeps its own workspace and MCP servers
+      Given a Codex thread in project "shop" uses an MCP server set up in that project's Codex config
+      And the shared Codex process was started by a thread in project "blog"
+      And Codex has unloaded the thread in "shop"
+      When the user interacts with the MCP app in that thread
+      Then the thread is resumed in the folder of "shop"
+      And the agent can still call the MCP server of "shop" in its next turn
 
     # Upstream #30712: an MCP app downloading unnamed embedded content from a URL with a query
     # string or fragment suggested the suffix (e.g. "version=2") instead of the basename.

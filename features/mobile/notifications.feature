@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38913
 #   https://github.com/pingdotgg/t3code/pull/15015
 #   https://github.com/pingdotgg/t3code/pull/22084
 #   https://github.com/pingdotgg/t3code/pull/24769
@@ -257,6 +258,16 @@ Feature: Push notifications and live agent activity
     Given the lock screen shows agent work in progress for "Fix checkout"
     When the user sends a message in "Add search"
     Then the lock screen shows a single card covering both threads
+
+  # Upstream #38913: the screen reported success while the phone had failed to save the choice, so the
+  # phone and the servers disagreed.
+  @backlog @mobile @priority-low
+  Scenario: A live activity setting the phone cannot save is not reported as changed
+    Given live activity updates are on
+    And the phone cannot save its settings
+    When the user turns live activity updates off
+    Then the user is told the change failed
+    And live activity updates are still on, on the phone and for "My MacBook"
 
   # HAL-C2 Connect was removed; push no longer goes through a hosted relay.
   @dropped @mobile

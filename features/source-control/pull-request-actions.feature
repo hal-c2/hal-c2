@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38746
+#   https://github.com/pingdotgg/t3code/pull/37733
+#   https://github.com/pingdotgg/t3code/pull/32774
+#   https://github.com/pingdotgg/t3code/pull/38276
+#   https://github.com/pingdotgg/t3code/pull/38113
+#   https://github.com/pingdotgg/t3code/pull/37110
 #   https://github.com/pingdotgg/t3code/pull/32738
 #   https://github.com/pingdotgg/t3code/pull/21838
 #   https://github.com/pingdotgg/t3code/pull/29857
@@ -166,6 +172,36 @@ Feature: Acting on a pull request
       | closes                 | closed            |
       | marks ready for review | ready for review  |
       | turns auto-merge on    | set to auto-merge |
+
+  # Upstream #32774: these waited for the host, often close to a second, with the control locked.
+  # Merging still waited for the host there.
+  @shared @backlog
+  Scenario Outline: A change to a pull request shows before the host has answered
+    Given the host takes 800 ms to answer
+    When the user <changes> pull request 42
+    Then the pull request, its row in the list and its thread's card show the change at once
+    And the user can go on acting on pull request 42
+
+    Examples:
+      | changes                     |
+      | closes                      |
+      | reopens                     |
+      | marks ready for review      |
+      | converts to a draft         |
+      | turns auto-merge on for     |
+      | turns auto-merge off for    |
+      | edits the title of          |
+      | edits the description of    |
+      | adds a label to             |
+      | removes a label from        |
+
+  # Upstream #32774: what was shown early is taken back when the host refuses it.
+  @shared @backlog
+  Scenario: A change the host refuses is taken back everywhere it was shown
+    Given the user renamed pull request 42 and the new title already shows
+    When the host refuses the new title
+    Then the pull request, its row in the list and its thread's card show the old title again
+    And a read that started before the change did not take the new title away any sooner
 
   # Upstream #25761: a host whose reply says nothing about the pull request is read as before.
   @mc
@@ -499,6 +535,21 @@ Feature: Acting on a pull request
     Then pull request 42 shows the label "tax" in its colour
     And "tax" is marked as applied in the label menu
 
+  # Upstream #37733: each label or reviewer picked was sent on its own, and the menu waited for each answer.
+  @backlog @desktop @mobile
+  Scenario Outline: Several <things> are picked before anything is sent
+    Given the user has the <things> menu of pull request 42 open
+    When the user picks two <things>, takes one of them back and removes one the pull request had
+    Then each pick is marked at once and the code host has been asked for nothing
+    When the user closes the menu
+    Then the code host is asked once to add and once to remove
+    And a change the host refuses is named to the user
+
+    Examples:
+      | things    |
+      | labels    |
+      | reviewers |
+
   # Legacy: apps/web/src/components/pullRequest/PullRequestCandidatePicker.tsx (candidates read on open)
   @backlog @desktop @priority-low
   Scenario Outline: The people or labels to choose from are read only when the menu is opened
@@ -605,6 +656,14 @@ Feature: Acting on a pull request
     When the user opens the label menu
     Then "bug" is shown in its colour with "Something is broken"
     And "bug" is marked as applied
+
+  # Upstream #38746: GitLab's labels were grey everywhere but in the label menu.
+  @backlog @mc @desktop @mobile @priority-low
+  Scenario: GitLab labels keep the colour their project gave them
+    Given the GitLab project "acme/shop" gives the label "bug" the colour "#E24329"
+    When the user looks at a merge request and an issue that carry "bug", in the list and when opened
+    Then "bug" is shown in that colour each time
+    And a GitLab that answers with label names alone still lists them, without a colour
 
   # Legacy: apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx, PullRequestLabelPicker.tsx (disabled with reason)
   @backlog @desktop @priority-low
@@ -1280,6 +1339,24 @@ Feature: Acting on a pull request
       | a plain conversation comment                    | that comment                                         |
       | a second comment after a first                  | both comments                                        |
       | a comment when the draft already names #42      | the comment, and pull request 42 once                |
+
+  # Upstream #38113: a review was cut at 1,000 characters, in the middle of a word, and came without its
+  # address or the line comments it made.
+  @backlog @desktop
+  Scenario: A review added to the chat arrives whole with its line comments
+    Given a review of pull request 42 has a summary of 3,000 characters and two line comments
+    When the user adds the review to the chat
+    Then the composer's reference holds the whole summary, both line comments and the review's address
+    And a review that made no line comments says so, but only when every thread was read
+    And a summary too long to carry says how many characters were left out
+
+  # Upstream #38276: a review's comment on a removed line sent the agent to the new file's line.
+  @backlog @desktop
+  Scenario: A review added to the chat says which side each line comment is on
+    Given a review of pull request 42 commented on removed line 12 and on added line 12 of "src/main.rs"
+    When the user adds the review to the chat
+    Then the comment on the removed line is named as line 12 before the change
+    And the comment on the added line is named as line 12
 
   # Upstream #30579: a later fix leaves the added comments in place.
   @backlog @desktop
@@ -1964,6 +2041,21 @@ Feature: Acting on a pull request
     Given an MC runs in an environment such as WSL where the Azure CLI cannot inspect the checkout directory directly
     When the MC runs an Azure DevOps pull request command that needs repository scope
     Then it derives the organization and project explicitly from Git remotes instead of relying on CLI auto-detection
+
+  # Upstream #37110: the Azure CLI read a title such as "@notes.txt" as the name of a file and saved that file's text.
+  @backlog @mc @priority-low
+  Scenario Outline: An Azure DevOps <field> that starts like a file name is saved as typed
+    Given the checkout of an Azure DevOps project holds "notes.txt"
+    When a pull request is <action> with the <field> "<text>"
+    Then Azure DevOps has the <field> "<text>", not what "notes.txt" holds
+
+    Examples:
+      | action  | field       | text         |
+      | created | title       | @notes.txt   |
+      | created | title       | a=@notes.txt |
+      | created | description | @notes.txt   |
+      | edited  | title       | @notes.txt   |
+      | edited  | description | @notes.txt   |
 
   # Upstream #29857: mobile PR merging ignored the environment/project default merge method and
   # fell back to the last method used on that phone or squash.

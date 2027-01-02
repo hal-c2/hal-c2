@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38160
+#   https://github.com/pingdotgg/t3code/pull/38517
+#   https://github.com/pingdotgg/t3code/pull/38400
 #   https://github.com/pingdotgg/t3code/pull/33475
 #   https://github.com/pingdotgg/t3code/pull/33474
 #   https://github.com/pingdotgg/t3code/pull/26983
@@ -312,6 +315,15 @@ Feature: Linking pull requests to threads
       | open and passing on a host with no merge method the user may use | it offers no step                          |
       | merged                                             | it offers no step                                        |
 
+  # Upstream #38517: pressing Ready could show "Merging…" once the pull request was no longer a draft.
+  @backlog @desktop
+  Scenario: Marking a pull request ready keeps saying so until it is done
+    Given "Cart totals" is linked to the draft pull request 42 and the user chose "Ready" for it
+    When the pull request is read again as no longer a draft before the request has finished
+    Then the step still says it is being marked ready and cannot be chosen again
+    And "Merge" is offered only once the request has finished
+    And a pull request 42 of another project shows nothing pending
+
   @backlog @desktop
   Scenario: Merging from the thread's details asks first and names the method
     Given "Cart totals" is linked to pull request 42, which may be merged by squash
@@ -355,6 +367,13 @@ Feature: Linking pull requests to threads
     When the user rests the pointer on it in the thread's details
     Then the summary names its title, number, state, both branches, its checks and how many files and lines it changes
 
+  # Upstream #38400: a screen reader read the number once with the title and once more on the line below.
+  @backlog @desktop @priority-low
+  Scenario: A screen reader hears a pull request's number once in the thread's details
+    Given "Cart totals" is linked to the open pull request 42 "Fix cart totals" with checks running
+    When a screen reader moves through the thread's details
+    Then it reads the pull request's title, state and number once, then its checks
+
   # Upstream #18941: long badge lists ran below the window.
   @backlog @desktop @priority-low
   Scenario: A long list of linked pull requests scrolls within the window
@@ -389,3 +408,16 @@ Feature: Linking pull requests to threads
     Given an agent runs "glab mr new" from the shell in a GitLab project
     When the command succeeds and prints the new merge request URL
     Then HAL-C2 links the merge request to the thread just as it does for "glab mr create"
+
+  # Upstream #38160: a screen reader read the whole web address of each linked pull request and issue.
+  @backlog @desktop @mobile @priority-low
+  Scenario Outline: A screen reader names what is linked to a thread by number and title
+    Given "Cart totals" is linked to <link>
+    When a screen reader reaches it in the thread's details
+    Then it reads "<read>" and not a web address
+
+    Examples:
+      | link                                                | read                                       |
+      | the merged GitHub pull request 42 "Fix totals"      | Pull request 42, merged: Fix totals        |
+      | the merged GitLab merge request 7 "Fix totals"      | Merge request 7, merged: Fix totals        |
+      | the issue 123 "Totals are wrong"                    | Issue 123: Totals are wrong                |

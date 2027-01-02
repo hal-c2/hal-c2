@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39264
 #   https://github.com/pingdotgg/t3code/pull/36695
 #   https://github.com/pingdotgg/t3code/pull/24047
 #   https://github.com/pingdotgg/t3code/pull/30059
@@ -194,6 +195,14 @@ Feature: Pushing, pulling and guarding the default branch
     When a client asks for the branch status
     Then the status is answered within 5 seconds
     And the fetch goes on
+
+  # Upstream #39264: each fetch that was cut off left its partial download in the repository for good.
+  @backlog @mc
+  Scenario: A background fetch that is cut off leaves nothing in the repository
+    Given the connection to the checkout's remote breaks partway through every download
+    When three background fetches of the checkout have failed
+    Then the repository holds no partial downloads
+    And another git program's download in progress there is left alone
 
   @mc
   Scenario: Pulling a diverged branch is refused

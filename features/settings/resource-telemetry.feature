@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32619
+#   https://github.com/pingdotgg/t3code/pull/29749
 #   https://github.com/pingdotgg/t3code/pull/26067
 #   https://github.com/pingdotgg/t3code/pull/24229
 #   https://github.com/pingdotgg/t3code/pull/19645
@@ -335,6 +337,22 @@ Feature: Resource monitor
     When the user collapses the provider process
     Then all its descendants are hidden, even when the list is not in tree order
     And expanding it shows them again
+
+  # Upstream #32619: collapsing the desktop app hid the server it had started, and all its agents.
+  @backlog @desktop
+  Scenario: Collapsing the desktop app in the process tree keeps the MC it started in view
+    Given the desktop app started its MC and the process tree lists both at its top level
+    When the user collapses the desktop app
+    Then the MC and its agents are still listed
+    And collapsing the MC hides only what the MC started
+
+  # Upstream #29749: an idle monitor said "Sampling every 0 ms" beside a green live mark.
+  @backlog @desktop
+  Scenario: A monitor that samples on request does not claim to be live
+    Given the MC takes samples only when asked
+    When the user looks at the resource monitor
+    Then it says "Sampling on demand"
+    And it is not marked as live
 
   @backlog @desktop
   Scenario: Only processes the MC started can be stopped from the process tree

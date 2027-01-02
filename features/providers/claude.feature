@@ -1,4 +1,30 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39133
+#   https://github.com/pingdotgg/t3code/pull/39766
+#   https://github.com/pingdotgg/t3code/pull/39695
+#   https://github.com/pingdotgg/t3code/pull/39018
+#   https://github.com/pingdotgg/t3code/pull/29961
+#   https://github.com/pingdotgg/t3code/pull/38581
+#   https://github.com/pingdotgg/t3code/pull/38634
+#   https://github.com/pingdotgg/t3code/pull/38199
+#   https://github.com/pingdotgg/t3code/pull/38193
+#   https://github.com/pingdotgg/t3code/pull/38904
+#   https://github.com/pingdotgg/t3code/pull/37692
+#   https://github.com/pingdotgg/t3code/pull/37610
+#   https://github.com/pingdotgg/t3code/pull/31840
+#   https://github.com/pingdotgg/t3code/pull/37185
+#   https://github.com/pingdotgg/t3code/pull/37085
+#   https://github.com/pingdotgg/t3code/pull/37943
+#   https://github.com/pingdotgg/t3code/pull/34874
+#   https://github.com/pingdotgg/t3code/pull/27871
+#   https://github.com/pingdotgg/t3code/pull/32138
+#   https://github.com/pingdotgg/t3code/pull/37728
+#   https://github.com/pingdotgg/t3code/pull/37355
+#   https://github.com/pingdotgg/t3code/pull/37787
+#   https://github.com/pingdotgg/t3code/pull/34663
+#   https://github.com/pingdotgg/t3code/pull/38554
+#   https://github.com/pingdotgg/t3code/pull/38307
+#   https://github.com/pingdotgg/t3code/pull/35598
 #   https://github.com/pingdotgg/t3code/pull/23831
 #   https://github.com/pingdotgg/t3code/pull/35737
 #   https://github.com/pingdotgg/t3code/pull/26668
@@ -270,6 +296,15 @@ Feature: Claude
     When a newer Claude is released
     Then Claude is reported out of date with the command to update it by hand
     And no Update action is offered
+
+  # Upstream #32138: WinGet installs a "claude.cmd" that forwards to the real program, and Claude
+  # was reported missing although it ran from a shell.
+  @backlog @priority-low
+  Scenario: Claude installed with WinGet is found on Windows
+    Given the MC runs on Windows and Claude was installed with WinGet
+    When the MC checks the Claude provider
+    Then Claude is reported installed
+    And a Claude turn runs the program WinGet installed
 
   # Upstream #27958: native installs were compared with npm releases the native channel had not
   # promoted yet, so Claude stayed "update available" after claude update said it was current.
@@ -558,6 +593,16 @@ Feature: Claude
       | a pull request's title and body |
       | a branch name                   |
 
+  # Upstream #34874: the instance's --settings reached chat turns but not titles, branch names,
+  # commit messages or pull request text, which then ran without its project or account settings.
+  @backlog
+  Scenario: Text Claude writes uses the settings from its launch arguments
+    Given the Claude instance has a --settings launch argument that sets "ANTHROPIC_VERTEX_PROJECT_ID"
+    And Claude is picked for text generation
+    When Claude writes a thread title
+    Then Claude runs with "ANTHROPIC_VERTEX_PROJECT_ID" set and HAL-C2's own settings on top
+    And settings that cannot be read fail the title with a reason that does not quote them
+
   # Upstream #28367: Claude Code 2.0.60 to 2.0.62 refuse to run without saving the session.
   @priority-low
   Scenario: An older Claude that must save its session still writes the title
@@ -746,6 +791,15 @@ Feature: Claude
     Then "Carry on" is sent with the full history and nothing is compacted
     And the choice is cleared once that turn starts
 
+  # Upstream #39133: the offer to compact stayed although the next message starts a session with no history.
+  @backlog @shared @priority-low
+  Scenario: The compact chip goes away while the next message starts a fresh session
+    Given the composer offers "Compact 140k" on a long idle Claude thread
+    When the user sends "/clear"
+    Then the composer no longer offers to compact
+    When the user dismisses the notice that the next message starts fresh
+    Then the composer offers "Compact 140k" again
+
   @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A send that fails keeps the compact choice
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
@@ -900,6 +954,17 @@ Feature: Claude
     When the user sends another message and its turn is running
     Then the thread lists the monitor as background work
 
+  # Upstream #37085: a thread with a running monitor looked finished between its updates and sent completion alerts.
+  # A monitor Claude did not mark used to let the thread finish (upstream #24610).
+  @backlog @shared
+  Scenario: A thread with a running Claude monitor reads as waiting between its updates
+    Given Claude started a monitor in the thread without saying whether it waits on it
+    When Claude's turn ends, and again after it has answered an update of the monitor
+    Then the thread reads as waiting, not as finished
+    And no completion alert is sent
+    When Claude says it no longer waits on the monitor
+    Then the thread reads as finished although the monitor still runs
+
   Scenario: Claude continues from the compacted conversation after compaction
     Given Claude compacted the conversation of a thread
     When the user sends the next message
@@ -946,6 +1011,19 @@ Feature: Claude
       | "--add-dir /work/apps --add-dir /work/lib" |
       | "--add-dir=/work/apps --add-dir=/work/lib" |
 
+  # Upstream #38634: of several --plugin-dir arguments only the last reached Claude, and nothing said so.
+  @backlog
+  Scenario Outline: Every Claude plugin the launch arguments name is loaded
+    Given Claude's launch arguments name plugins as <arguments>
+    When a Claude session starts
+    Then Claude loads <plugins>
+
+    Examples:
+      | arguments                                                    | plugins                                |
+      | "--plugin-dir /work/a --plugin-dir /work/b"                  | the plugins in "/work/a" and "/work/b" |
+      | "--plugin-dir=/work/a --plugin-dir=/work/b"                  | the plugins in "/work/a" and "/work/b" |
+      | "--append-system-prompt '--plugin-dir=/work/a'"              | no plugin from the launch arguments    |
+
   # Upstream #27485: an escaped space at the end of the last argument was dropped, leaving a path
   # that ended in a backslash.
   @priority-low
@@ -953,6 +1031,15 @@ Feature: Claude
     Given Claude's launch arguments are "--add-dir /work/project\ "
     When a Claude session starts
     Then Claude may work in "/work/project " without asking
+
+  # Upstream #38193: a non-breaking space in an unquoted folder name split it in two, though a shell
+  # keeps it. Codex's and Pi's launch arguments are read the same way.
+  @backlog @priority-low
+  Scenario: A non-breaking space in Claude's launch arguments belongs to the value
+    Given Claude's launch arguments are "--add-dir /work/project name", with a non-breaking space in the folder's name
+    When a Claude session starts
+    Then Claude may work in that one folder without asking
+    And ordinary spaces still separate arguments
 
   Scenario: Reverting a Claude thread is refused while a turn runs
     Given a Claude turn is running
@@ -1032,6 +1119,14 @@ Feature: Claude
     Then the command still runs after the turn, as background work Claude can wait on
     When Claude reports the moved command ended
     Then the command ends with what Claude reported
+
+  # Upstream #37787: a command Claude moved to the background showed its whole text as a title, with no command or output.
+  @backlog @shared
+  Scenario: A command Claude moved to the background keeps its details
+    Given Claude ran a command of several lines that it then moved to the background
+    When the user opens that command's details from the background work
+    Then the command is shown as a command, apart from its description
+    And its output so far is shown
 
   # Upstream #28643: after the task's output file was rewritten, half a character left from the
   # last read turned the new output's first character into "�".
@@ -1160,6 +1255,14 @@ Feature: Claude
     When the gateway reports the real counts as the message ends
     Then the context meter shows those counts
     And a compaction is not undone by usage from before it
+
+  # Upstream #29961: /clear left the context meter on the count from before it until the next answer.
+  @shared @backlog
+  Scenario: The Claude context meter is empty after /clear
+    Given the context meter of a Claude thread shows 79,000 of 1,000,000 tokens used
+    When the user sends "/clear" and Claude clears the conversation
+    Then the context meter shows 0 of 1,000,000 tokens used
+    And the next answer shows the size Claude reports then
 
   @mc
   Scenario Outline: Claude is asked for summaries of its thinking unless they were turned off
@@ -1357,6 +1460,15 @@ Feature: Claude
     And the parent's approval still waits for an answer
     And the reply is shown in the thread without starting a parent turn
 
+  # Upstream #27871: Claude got the user's words as a bare tool error, took them for a message from
+  # another agent or a failed command, and ran the declined command again.
+  @backlog @priority-high
+  Scenario: Claude is told a declined call's feedback comes from the user
+    Given Claude waits on approval to run a command
+    When the user declines it saying "I'm stepping away for a minute."
+    Then Claude is told that the user declined the call and said "I'm stepping away for a minute."
+    And a decline with no words still says only that the user declined
+
   # Upstream #23657: approval feedback is text only and the draft is kept when it cannot be sent.
   @shared @priority-low
   Scenario: An approval reply that cannot be sent keeps the draft
@@ -1449,6 +1561,15 @@ Feature: Claude
     When Claude retries a failed API request
     Then the turn's work log shows the retry with its attempt, the most attempts allowed and the wait before it
     And each later retry of that request updates the same entry
+
+  # Upstream #37728: a Claude request that got no answer left the turn running for good.
+  @shared @backlog @priority-high
+  Scenario: A Claude request that gets no answer fails after ten minutes
+    Given Claude accepted the user's message and asked its model for an answer
+    When ten minutes pass with nothing from that turn, not even a retry
+    Then the turn fails saying the request went unanswered, and the next message can be sent
+    And work from an earlier turn that is still reporting in the background does not hold the failure back
+    But a turn whose own tool, subagent or skill has started is not failed for being quiet
 
   @mc
   Scenario: A Claude turn with no answer of its own shows Claude's result as the answer
@@ -1581,6 +1702,18 @@ Feature: Claude
       | (reset after 4m 6s) (last error: all credentials cooling) | with a reset time of 13:04:06 |
       | All credentials are cooling down                          | without a reset time       |
 
+  # Upstream #37692: a gateway that puts its last error before the reset left the limit without a reset time.
+  @backlog
+  Scenario Outline: A gateway's 429 that gives its last error first still says when it resets
+    When a Claude turn ends at 13:00 with a 429 from a gateway whose credentials are cooling down, saying "<text>"
+    Then the thread is marked as limited <reset>
+
+    Examples:
+      | text                                                               | reset                         |
+      | (last error: rate_limit_error) (reset after 1h2m3s)                | with a reset time of 14:02:03 |
+      | (last error: cooling down (reset after 1h)) (reset after 1m)       | with a reset time of 13:01:00 |
+      | (last error: rejected (reset after 1h) (last error: rate limited)) | without a reset time          |
+
   # Upstream #36642: The later known reset wins.
   Scenario: A gateway cooldown does not move a later window's reset earlier
     When Claude ends a turn refused by a limit resetting in five hours and then by a gateway 429
@@ -1590,6 +1723,16 @@ Feature: Claude
   Scenario: A gateway cooldown does not give an unknown window a reset time
     When Claude ends a turn refused by a limit with no reset time and then by a gateway 429
     Then the thread is marked as limited without a reset time
+
+  # Upstream #39695: Claude's own refusal named no limit and no time, and the time the gateway gave
+  # was dropped.
+  @backlog @mc @shared
+  Scenario: A gateway's cooldown gives the reset time when Claude's refusal names no limit
+    When a gateway answers Claude with a 429 saying "(reset after 2h26m17s)"
+    And Claude reports the refusal without naming a limit or a reset time
+    Then the thread's reset time is 2 hours, 26 minutes and 17 seconds later
+    And the thread can be resumed by itself at that time
+    But a refusal that names a limit without a reset time still leaves the time unknown
 
   # Upstream #25061: a gateway's relative cooldown was counted from when the waiting wake result was
   # replayed, so the reset moved later by however long it waited.
@@ -1899,6 +2042,15 @@ Feature: Claude
     Given HAL-C2's tools did not register with Claude in time, even after the retry
     Then the thread's error says the tools did not register in time, not only that the turn failed
 
+  # Upstream #37943: a fresh session whose start or tool registration timed out failed its first turn;
+  # it is now started once more, as a resumed one is.
+  # Dropped with the registration wait above: HAL-C2's tools reach Claude at launch.
+  @dropped
+  Scenario: A new Claude thread whose tools do not register is started once more
+    Given the user starts a new Claude thread
+    And HAL-C2's tools do not register with Claude within 90 seconds
+    Then Claude is started once more in a new session and the message is sent to it
+
   @mc
   Scenario: Claude installed through npm on Windows starts
     Given the MC runs on Windows and "claude" on its path is npm's launcher script
@@ -1954,6 +2106,7 @@ Feature: Claude
     When the user sends the next message to Claude
     Then Claude starts a new conversation and the turn completes
 
+  # Upstream #37610: a thread whose Claude session was gone failed every message sent to it.
   # Upstream #19637: Claude cannot resume a session it never saved a message to, as when
   # it went down after the MC sent it a prompt and before writing it. Before resuming a
   # Claude session that is not live, its transcript is checked for a saved message; one
@@ -2396,6 +2549,16 @@ Feature: Claude
     When the command finishes and the user stops the thread before Claude answers it
     Then the command ends and the thread settles
 
+  # Upstream #31840: a failed Claude turn forgot the background commands still running in its process.
+  @shared @backlog @priority-high
+  Scenario: Background work outlives a Claude turn that failed
+    Given Claude left the command "watch CI" running in the background
+    When the turn fails, such as on a gateway error, and Claude's process stays alive
+    Then "watch CI" is still listed as running, and the agent can wait on it in the next turn
+    And the thread is woken when "watch CI" ends
+    And stopping the thread stops "watch CI"
+    But when the user stopped the turn or Claude's process is gone, nothing is listed as running
+
   @priority-high
   Scenario: A Claude command the user stops is recorded as interrupted
     Given a Claude turn is running a command
@@ -2467,6 +2630,35 @@ Feature: Claude
       | another agent |
       | the MC        |
 
+  # Upstream #39018: the user's message cancelled the tools Claude was running; it now waits for them, as another agent's does.
+  @backlog @shared @priority-high
+  Scenario: The user's own steer leaves the tools Claude is running alone
+    Given Claude has three commands running
+    When the user steers the run with "use the staging database"
+    Then the three commands finish and their output is shown
+    And Claude reads "use the staging database" after them in the same turn
+    And the turn does not end before Claude has read it
+
+  # Upstream #39018: a steer Claude never read hung the turn or was lost.
+  @backlog @shared @priority-high
+  Scenario Outline: A steer Claude never read is kept when <event>
+    Given the user steered Claude with "use the staging database" and Claude has not read it
+    When <event>
+    Then <outcome>
+
+    Examples:
+      | event                    | outcome                                                                      |
+      | Claude drops the message | the turn ends and "use the staging database" runs as the next turn           |
+      | Claude's process exits   | the turn fails and "use the staging database" waits in the held queue        |
+      | the MC restarts          | "use the staging database" waits in the held queue until the user resumes it |
+
+  # Upstream #39018: an unread steer keeps its place in the queue.
+  @backlog
+  Scenario: A steer Claude dropped runs before messages queued after it
+    Given "first" was queued, then the user steered Claude with "second", then "third" was queued
+    When Claude drops "second" without reading it
+    Then the queue runs "first", "second" and "third" in that order
+
   @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: Claude's goal shows as a work state
     When the user sends "/goal" with an objective in a Claude thread
@@ -2481,6 +2673,15 @@ Feature: Claude
     When the main turn ends normally
     Then the goal is still shown as active
     And it shows complete only after a later turn ends normally with no subagent running
+
+  # Upstream #38199: Claude Code drops its goal when a turn ends on an error it cannot recover from, and
+  # the thread went on showing it as set.
+  @mc @shared @backlog
+  Scenario: A goal Claude drops after an error is no longer shown as set
+    Given a Claude thread is working on a "/goal" objective
+    When a turn fails because the context window is full and Claude says it cleared the goal
+    Then the thread shows no goal
+    And Claude's reason for clearing it stays in the timeline
 
   # Upstream #25426: Claude Code has no /goal pause or resume and read them as new goals.
   @shared @backlog-desktop @backlog-mobile
@@ -2611,6 +2812,14 @@ Feature: Claude
     When the subagent runs tools and writes its answer
     Then its thread and its card show that work as it happens
     And not all at once when Claude wakes the parent
+
+  # Upstream #38904: a command a background subagent started after its parent's turn had ended was
+  # listed with the raw command as its title.
+  @backlog @mc @shared @priority-low
+  Scenario: A command of a background Claude subagent is shown as a command in its details
+    Given a Claude turn ended with a subagent working in the background
+    When the subagent runs "sleep 180 && ls -la" in the background without describing it
+    Then the details of the background work show "sleep 180 && ls -la" as its command
 
   # Upstream #21805: Full access sent bypass flags Claude had disabled, leaving its fallback unapproved.
   Scenario Outline: Full access on a Claude without bypass falls back to what it allows
@@ -2864,6 +3073,15 @@ Feature: Claude
       | Claude's own safety check on a recursive delete     | Claude's own safety check |
       | an ask rule in the user's Claude permissions        | the user's ask rule       |
 
+  # Upstream #38581: Claude Code 2.1.327 reworded its check for a command it cannot read, so it was no
+  # longer recognised. Upstream declines these in Full access; HAL-C2 asks, as the scenario above says.
+  @backlog @mc @shared @plugin-claude
+  Scenario: Claude's check that it cannot rule out a delete is recognised however it is worded
+    Given a Claude thread in Full access
+    When Claude asks about a command because "it can't rule out a dangerous removal"
+    Then it is handled as Claude's own safety check on a delete, as for its earlier wordings
+    And Claude's reason is shown whole
+
   # Upstream #22546: only an ask rule and Claude's own safety checks are named; a hook that asks is neither.
   @mc @plugin-claude
   Scenario: A Claude approval a hook asked for in Full access names no Full access check
@@ -2927,6 +3145,14 @@ Feature: Claude
       | argument                                       | added                                           |
       | --append-system-prompt "Reply in Icelandic"     | "Reply in Icelandic"                            |
       | --append-system-prompt-file notes/rules.md     | the contents of rules.md in the thread's folder |
+
+  # Upstream #35598: text starting with two hyphens was taken for the next argument, and every
+  # Claude turn failed saying the argument had no text.
+  @backlog @priority-low
+  Scenario: Instructions appended in Claude's launch arguments may start with two hyphens
+    Given the Claude instance has the launch argument --append-system-prompt "-- Always answer in English"
+    When a Claude turn starts
+    Then Claude receives HAL-C2's instructions followed by "-- Always answer in English"
 
   # Upstream #20413: a missing --append-system-prompt-file stops the turn with a reason.
   @mc @plugin-claude
@@ -2994,6 +3220,24 @@ Feature: Claude
     Given two MCP servers whose names would share a prefix in Claude's tool names
     When a tool of one returns an app of the other
     Then the app is not shown and the tool's plain result shows instead
+
+  # Upstream #38307: what an MCP app told the model reached Codex but never Claude.
+  @backlog @desktop @mobile
+  Scenario: What an MCP app tells Claude goes with the next message
+    Given an MCP app in a Claude thread reported that issue "PROJ-4242" was created
+    When the user asks Claude what the app reported
+    Then Claude is given "PROJ-4242" with the message, marked as coming from the app
+    And an unchanged report is not sent again with later messages
+    But it is sent again after the conversation is rewound or compacted
+
+  # Upstream #38554: an app's report made during a turn missed a steer and arrived only with the next new turn.
+  @backlog @desktop @mobile
+  Scenario: What an MCP app reports during a Claude turn goes with a steer
+    Given a Claude turn is running in a thread with an open MCP app
+    And the user picked "BLUE-7731" in the app after the turn began
+    When the user steers the Claude turn asking what was picked
+    Then Claude is given "BLUE-7731" with the steering message
+    And Claude is not given the same report again with the next message
 
   # Upstream #33291: Claude reports an interrupted compaction as failed, so steering during
   # /compact read "Context compaction failed · API Error: Request was aborted."
@@ -3142,6 +3386,15 @@ Feature: Claude
     And a Claude thread's delegated task finishes just before its cache expires
     When the task's result starts a turn on the thread
     Then the thread is not compacted
+
+  # Upstream #39766: an idle thread whose subagent was still working was never compacted.
+  @backlog @mc @plugin-claude
+  Scenario: An idle Claude thread is compacted while a task it delegated is still running
+    Given idle Claude threads are set to compact "Before the cache expires"
+    And a Claude thread ended its turn with a delegated task still running
+    When its prompt cache is about to expire
+    Then the thread is compacted
+    But a command or subagent of Claude's own that is still running holds the compaction back
   # Upstream #34343: Claude in Plan mode paused for approval on every hal_c2_background_wait call.
   @mc @plugin-claude
   Scenario: Claude in Plan mode runs hal_c2_background_wait without asking for approval
@@ -3227,6 +3480,14 @@ Feature: Claude
     Given a Claude subagent finishes with a leading tools-used-before-summary note followed by "All tests pass."
     When the parent receives the subagent's result
     Then the summary reads "All tests pass." without the leading tools-used note
+
+  # Upstream #37355: a subagent's own subagent showed the note Claude Code wraps its report in for the parent model.
+  @backlog @shared
+  Scenario: A nested Claude subagent's result is only its report
+    Given a Claude subagent starts a subagent of its own, which reports an indented list of three fruits
+    When Claude Code hands that report back inside its "[Subagent hand-back]" note, with an agent id and usage after it
+    Then the nested subagent's row and thread show the list as the subagent wrote it
+    And nothing of the hand-back note, the agent id or the usage is shown
   # Upstream #34848: context: fork skills never stream their assistant frames, so the MC now reads
   # the finished subagent transcript on turn result to record the model it ran on.
   @mc @plugin-claude
@@ -3330,6 +3591,13 @@ Feature: Claude
     When Claude resumes it under its original task while the parent is idle
     Then the same subagent shows as running in the thread and lineage with live progress
     And it settles as that same subagent when it completes again
+
+  # Upstream #34663: a resumed subagent's second answer replaced its first.
+  @backlog @shared
+  Scenario: A resumed Claude subagent keeps its earlier answer
+    Given a background Claude subagent answered "DONE"
+    When Claude resumes it and it answers "DONE AGAIN"
+    Then the subagent's thread shows "DONE" and then "DONE AGAIN"
 
   # Upstream #36526: resume stopped provider threads natively. Claude starts again on its
   # saved session, at the last entry before the markers the stop left
@@ -3456,6 +3724,19 @@ Feature: Claude
     Given the user renamed a thread with an existing Claude session
     When the next turn starts
     Then Claude lists that session under the new thread title
+
+  # Upstream #37185: the session kept its old name until the thread's next turn began.
+  @backlog
+  Scenario Outline: A new thread title reaches Claude's session without another turn
+    Given a thread with a live Claude session
+    When the thread gets a new title while <moment>
+    Then Claude lists that session under the new title without the user sending another message
+
+    Examples:
+      | moment                               |
+      | no turn is running                   |
+      | a turn is running                    |
+      | its first turn is still starting     |
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
   @shared @priority-high

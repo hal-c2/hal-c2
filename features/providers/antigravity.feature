@@ -1,4 +1,47 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38970
+#   https://github.com/pingdotgg/t3code/pull/38953
+#   https://github.com/pingdotgg/t3code/pull/39395
+#   https://github.com/pingdotgg/t3code/pull/39421
+#   https://github.com/pingdotgg/t3code/pull/38957
+#   https://github.com/pingdotgg/t3code/pull/28355
+#   https://github.com/pingdotgg/t3code/pull/39855
+#   https://github.com/pingdotgg/t3code/pull/39806
+#   https://github.com/pingdotgg/t3code/pull/39767
+#   https://github.com/pingdotgg/t3code/pull/39765
+#   https://github.com/pingdotgg/t3code/pull/39697
+#   https://github.com/pingdotgg/t3code/pull/39686
+#   https://github.com/pingdotgg/t3code/pull/37916
+#   https://github.com/pingdotgg/t3code/pull/37997
+#   https://github.com/pingdotgg/t3code/pull/39275
+#   https://github.com/pingdotgg/t3code/pull/38227
+#   https://github.com/pingdotgg/t3code/pull/39037
+#   https://github.com/pingdotgg/t3code/pull/24683
+#   https://github.com/pingdotgg/t3code/pull/39004
+#   https://github.com/pingdotgg/t3code/pull/39165
+#   https://github.com/pingdotgg/t3code/pull/38966
+#   https://github.com/pingdotgg/t3code/pull/35621
+#   https://github.com/pingdotgg/t3code/pull/23654
+#   https://github.com/pingdotgg/t3code/pull/38960
+#   https://github.com/pingdotgg/t3code/pull/38837
+#   https://github.com/pingdotgg/t3code/pull/39485
+#   https://github.com/pingdotgg/t3code/pull/39531
+#   https://github.com/pingdotgg/t3code/pull/39519
+#   https://github.com/pingdotgg/t3code/pull/39363
+#   https://github.com/pingdotgg/t3code/pull/39474
+#   https://github.com/pingdotgg/t3code/pull/37020
+#   https://github.com/pingdotgg/t3code/pull/29279
+#   https://github.com/pingdotgg/t3code/pull/38955
+#   https://github.com/pingdotgg/t3code/pull/38898
+#   https://github.com/pingdotgg/t3code/pull/38916
+#   https://github.com/pingdotgg/t3code/pull/38864
+#   https://github.com/pingdotgg/t3code/pull/39443
+#   https://github.com/pingdotgg/t3code/pull/39456
+#   https://github.com/pingdotgg/t3code/pull/28889
+#   https://github.com/pingdotgg/t3code/pull/38740
+#   https://github.com/pingdotgg/t3code/pull/36495
+#   https://github.com/pingdotgg/t3code/pull/36037
+#   https://github.com/pingdotgg/t3code/pull/36035
 #   https://github.com/pingdotgg/t3code/pull/32182
 #   https://github.com/pingdotgg/t3code/pull/19659
 #   https://github.com/pingdotgg/t3code/pull/32446
@@ -181,6 +224,32 @@ Feature: Antigravity
     When the user installs the Antigravity runtime
     Then the stored runtime is checked and activated without downloading it again
 
+  # Upstream #39363: Antigravity updated itself inside the downloaded release, which then counted as
+  # broken.
+  @backlog @mc
+  Scenario Outline: The downloaded Antigravity runtime does not update itself
+    Given HAL-C2 uses the Antigravity runtime it downloaded
+    When Antigravity is started to <use>
+    Then its own updater is turned off, whatever the MC's environment says
+    And the downloaded release on disk stays as it was installed
+
+    Examples:
+      | use                |
+      | run a turn         |
+      | check its version  |
+      | sign in to Google  |
+
+  # Upstream #39363: reinstalling a release that had been changed on disk failed because its folder
+  # already existed.
+  @backlog @mc @shared
+  Scenario: A downloaded Antigravity runtime that was changed on disk can be reinstalled
+    Given the downloaded Antigravity release was changed after it was installed
+    When the MC checks Antigravity
+    Then the provider settings say it was changed on disk and offer to reinstall it
+    When the user reinstalls the same release
+    Then Antigravity is ready again
+    And a reinstall that fails leaves what was there before
+
   Scenario: A half-installed runtime is reported at startup
     Given the downloaded Antigravity runtime is missing files the MC recorded
     When the MC starts
@@ -217,6 +286,14 @@ Feature: Antigravity
     Given the binary path points to an Antigravity executable without its helper
     When the user refreshes provider status
     Then the user is told the executable or its helper is missing
+
+  # Upstream #24683: a script that starts the executable was refused because the helper is not beside the script.
+  @backlog
+  Scenario: A Windows launcher script works as the Antigravity binary path
+    Given a ".cmd" script on Windows that starts one Antigravity executable, whose helper is beside that executable
+    When the user sets the binary path to the script
+    Then Antigravity is started through the script
+    And the user is not told a helper is missing
 
   # Upstream #18623: an unchecked Antigravity sign-in is shown neutrally, not as a warning.
   Scenario Outline: Antigravity's health states are explained
@@ -259,6 +336,20 @@ Feature: Antigravity
     When the user pastes the full return address into the sign-in
     Then Antigravity confirms access
 
+  # Upstream #38953: the CLI opened the link on the host's screen or not at all, and the user saw neither.
+  @backlog
+  Scenario Outline: Signing in with the Antigravity CLI shows its link and takes the code
+    Given Antigravity runs as the "agy" CLI on a host <screen>
+    When the user signs in with a Google account
+    Then the Google link is shown to the user, and no browser opens on the host
+    When the user enters the code from the Antigravity page
+    Then Antigravity confirms access and loads the account's models
+
+    Examples:
+      | screen           |
+      | with a screen    |
+      | without a screen |
+
   Scenario: A return address from another sign-in is rejected
     Given the user started sign-in on one client
     When a return address from a different sign-in attempt is pasted
@@ -291,6 +382,14 @@ Feature: Antigravity
     Given the user started Google sign-in
     When five minutes pass without Antigravity offering a Google link
     Then the user is told Antigravity could not reach Google, not that sign-in expired
+
+  # Upstream #39443: the old failure stayed below "Signed in" after signing in another way.
+  @backlog @mc @shared
+  Scenario: A failed Google sign-in is forgotten once Antigravity is signed in another way
+    Given a Google sign-in from HAL-C2 failed and the provider settings say why
+    When the user signs in with Antigravity's own command and refreshes the provider
+    Then the settings say Antigravity is signed in and no longer show the failure
+    But a sign-in that fails after that shows its own reason
 
   Scenario: An Antigravity sign-in expires after five minutes
     Given the user started Google sign-in
@@ -382,6 +481,17 @@ Feature: Antigravity
       | exits with code 3                                       | exited with code 3                     |
       | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
+  # Upstream #23654: the agent inside Antigravity failed while its process lived on, and the thread stayed tied to it.
+  @backlog
+  Scenario: An Antigravity thread recovers when its agent fails but its process lives on
+    Given Antigravity is in the middle of a turn
+    When Antigravity's own agent fails while its process keeps running
+    Then the turn fails instead of ending with an empty reply
+    And nothing is sent again by itself
+    When the user sends the next message
+    Then a fresh Antigravity process goes on with the same saved conversation
+
+  # Upstream #28355: a runtime killed by a signal during sign-in was reported as a failed Google sign-in.
   # hal-c2#3412, hal-c2#3460: a runtime that dies during a health check, a sign-out, text
   # generation, a sign-in or a model refresh says how it ended and what it last printed, its
   # keys redacted, and the sign-in stands.
@@ -410,6 +520,15 @@ Feature: Antigravity
     Given two Antigravity instances "work" and "personal"
     When the user signs in to each with a different Google account
     Then each instance uses its own account and the downloaded runtime is shared
+
+  # Upstream #39485: every instance read the one sign-in Antigravity keeps in the system keyring.
+  @backlog @mc @shared
+  Scenario: Antigravity instances do not share the sign-in of the system keyring
+    Given the Antigravity instances "work" and "personal" are signed in to different Google accounts
+    And Antigravity's own app is signed in to a third
+    Then each instance runs on its own account and shows that account's limits
+    When the user signs out of "personal"
+    Then "work" and Antigravity's own app are still signed in
 
   Scenario: A server restart keeps the Google sign-in
     Given the user is signed in to Antigravity
@@ -494,6 +613,15 @@ Feature: Antigravity
     Then the turn fails asking the user to sign in from Settings
     And the thread's Antigravity agent is stopped and the instance shows as signed out
 
+  # Upstream #36037: on a host with no display Antigravity 1.5 reports it has no browser, and the instance stayed signed in and ready.
+  @backlog @shared
+  Scenario: A signed-out Antigravity on a machine without a display asks for sign-in
+    Given the MC runs on a machine with no display
+    And the Antigravity instance has no saved Google login
+    When its models are refreshed or a thread is started on it
+    Then the instance shows as needing sign-in with Google
+    And any other failure Antigravity reports is not taken for a missing sign-in
+
   # Upstream #24939: each prompt tried to open a session five times while Antigravity wanted a browser sign-in.
   Scenario: A signed-out Antigravity is not started again and again for one message
     Given the saved Google login of the Antigravity instance expired
@@ -539,6 +667,51 @@ Feature: Antigravity
     When Antigravity ends a turn with a command still running
     Then the command it left running stays open as background work
 
+  # Upstream #39421: the turn did wait for the command, but the agent was told that it could not.
+  @backlog
+  Scenario: Antigravity can mark a background command of its own as work it waits for
+    Given Antigravity started a background command in this turn and it is still running
+    When Antigravity calls "hal_c2_background_wait" with that command's id
+    Then the call succeeds and names the command it waits for
+    And the turn ends only after the command has
+
+  # Upstream #39806: a thread whose agent had set itself a wake looked finished.
+  @backlog @mc @shared
+  Scenario: An Antigravity thread waiting on a wake it scheduled stays working
+    Given Antigravity scheduled a wake in one minute with its own tool and has nothing else to do
+    Then the thread is still shown as working
+    When the wake fires and Antigravity answers
+    Then the answer is part of the same turn
+
+  # Upstream #39767: a steer into a turn Antigravity began by itself went straight back to the
+  # queue.
+  @backlog @mc @shared
+  Scenario: A turn Antigravity began by itself can be steered
+    Given a command Antigravity left running ended and woke it, and it is working again
+    When the user sends a queued message now
+    Then Antigravity gets the message in the running turn
+    And the message is no longer in the queue
+
+  # Upstream #38864: when something it left running ended, Antigravity went on by itself and
+  # HAL-C2 was not listening: the reply was lost and its permission request failed.
+  @backlog @shared @priority-high
+  Scenario: What Antigravity does by itself after its turn ended shows in the thread
+    Given Antigravity's turn ended with a command it left running
+    When the command ends and Antigravity goes on by itself, silent for several seconds first
+    Then the thread is shown as working and the whole reply lands in one turn
+    And a permission Antigravity asks for in it reaches the user
+
+  # Upstream #38916: the thread looked finished while the agent waited for its command. The
+  # passing scenario above still ends the turn and keeps the command as background work.
+  @backlog @shared @priority-high
+  Scenario: A thread stays working while Antigravity waits for its command
+    Given Antigravity ended its prompt while a command it waits for still runs
+    Then the thread is still working, the command is shown as running and Stop is offered
+    When the command ends
+    Then Antigravity's reply lands in the same turn
+    But a server Antigravity started to keep running does not hold the turn
+    And a turn held this way fails if Antigravity exits
+
   Scenario: Checking Antigravity's status does not start the runtime
     Given the Antigravity runtime is installed
     When the MC checks provider status at startup
@@ -580,6 +753,14 @@ Feature: Antigravity
     Then those files are removed
     And files left behind by an MC that was killed are removed the next time Antigravity starts
 
+  # Upstream #39275: from Antigravity 1.5 each check and each title left a conversation of about 400 KB behind.
+  @backlog
+  Scenario: The conversations HAL-C2 opens for checks and titles are removed from Antigravity's history
+    Given Antigravity 1.5 or newer
+    When the MC checks Antigravity's setup and then has it write a title
+    Then neither leaves a conversation in Antigravity's history afterwards
+    But a conversation that belongs to another folder, or whose folder cannot be read, is kept
+
   # Upstream #27651: deleting the last session's extracted runtimes held up the server's startup
   # by seconds, most on Windows; they are moved aside and deleted in the background.
   Scenario: Removing leftover Antigravity runtimes does not hold up the MC's startup
@@ -602,6 +783,42 @@ Feature: Antigravity
       | the project's .agent/skills                      | offered     |
       | the user's .agents/skills                        | not offered |
 
+  # Upstream #39765: skills declared in a skills.json were missing from the composer and from the
+  # thread.
+  @backlog @mc @shared
+  Scenario Outline: Skills registered in <file> are offered and reach Antigravity
+    Given "<file>" lists the skill folder "~/shared-skills", which holds the skill "deploy"
+    When the user opens the skills of an Antigravity thread in the project
+    Then "deploy" is offered
+    And Antigravity can use it in a turn
+
+    Examples:
+      | file                           |
+      | ~/.gemini/config/skills.json   |
+      | the project's .agents/skills.json |
+
+  # Upstream #39765: a skills.json may inherit another and narrow what it lists.
+  @backlog @mc @priority-low
+  Scenario: A skills.json offers only the skills it lets through
+    Given a skills.json inherits another that lists the skills "deploy", "lint" and "triage"
+    And it excludes "lint"
+    When the MC lists Antigravity's skills
+    Then "deploy" and "triage" are offered and "lint" is not
+    And two skills.json files that inherit each other do not hold up the list
+
+  # Upstream #38960: skills that an Antigravity plugin brings were missing from the skill list.
+  @backlog @shared
+  Scenario Outline: The skills of an Antigravity plugin are offered while the plugin is on
+    Given the instance's Antigravity profile has the plugin "factory" with the skill "deploy"
+    And the plugin "factory" is turned <state>
+    When the user opens the skill list in an Antigravity thread
+    Then "deploy" is <offered>
+
+    Examples:
+      | state | offered     |
+      | on    | offered     |
+      | off   | not offered |
+
   # Upstream #27153: sign-in failed when the user had no global skills folders.
   @priority-high
   Scenario: Antigravity signs in when the user has no global skills folders
@@ -609,6 +826,21 @@ Feature: Antigravity
     When the user signs in to Antigravity
     Then the session starts and its models load
     And a global skills folder created later is read on the next start
+
+  # Upstream #39531: the user's global AGENTS.md and GEMINI.md were missing from the profile HAL-C2
+  # starts Antigravity with.
+  @backlog @mc
+  Scenario Outline: Antigravity threads follow the user's global rules in <file>
+    Given "<file>" in the user's .gemini folder says "End every reply with MANGO."
+    And the project has an "AGENTS.md" of its own
+    When the user sends a message to Antigravity
+    Then Antigravity is given the rules of both files
+    And a change to the global file counts from the next start, also on Windows
+
+    Examples:
+      | file      |
+      | AGENTS.md |
+      | GEMINI.md |
 
   Scenario: A skill without a name in its header is named after its folder
     Given the project has a skill folder "deploy" whose skill file states no name
@@ -621,10 +853,34 @@ Feature: Antigravity
     Then reading fails naming the path where the scan limit was exceeded
     And no partial skill list is offered
 
+  # Upstream #39037: every health check or usage refresh dropped the project skills of folders already searched.
+  @backlog @shared
+  Scenario Outline: Project skills found for an Antigravity thread stay until Antigravity cannot run
+    Given the skill "deploy" of the project "api" is offered in an Antigravity thread
+    When <event>
+    Then "deploy" is <offered> in "api"
+
+    Examples:
+      | event                                 | offered           |
+      | Antigravity's health is checked again | still offered     |
+      | Antigravity's usage is refreshed      | still offered     |
+      | another project's skills are searched | still offered     |
+      | the user disables Antigravity         | no longer offered |
+      | the user signs out of Antigravity     | no longer offered |
+
   Scenario: A thread's chosen model is applied again after Antigravity restarts
     Given an Antigravity thread uses a model the user picked
     When the Antigravity runtime restarts and the thread continues
     Then the thread still uses that model
+
+  # Upstream #28889: once Claude rejected a saved thinking signature, every later turn failed.
+  @backlog @shared
+  Scenario: A conversation whose saved thinking is rejected goes on in a fresh session
+    Given an Antigravity turn failed because the model rejected the thinking saved in its conversation
+    Then the user is told the next message starts a fresh session
+    When the user sends the next message, even after stopping the turn or restarting the MC
+    Then Antigravity starts a new session that is given the conversation since the last "/clear"
+    And the rejected session is never resumed
 
   # Upstream #21358: PDFs, audio and text go to Antigravity in these forms when it says it takes them.
   Scenario Outline: Each kind of attachment reaches Antigravity in a form it can use
@@ -638,6 +894,20 @@ Feature: Antigravity
       | a PDF               | a link to the file, without its bytes        |
       | a text file         | the file's text                              |
       | a long pasted text  | the text, kept apart from the typed message  |
+
+  # Upstream #39456: reports saved by Windows PowerShell 5.1 are UTF-16 and were refused as not
+  # being text.
+  @backlog @mc
+  Scenario Outline: A text attachment in <encoding> reaches Antigravity as text
+    Given the user attached a report saved as <encoding> with a byte-order mark that reads "Status: Café"
+    When the user sends the message to Antigravity
+    Then Antigravity gets the text "Status: Café" with its line endings
+    And the attached file itself is unchanged
+
+    Examples:
+      | encoding  |
+      | UTF-16 LE |
+      | UTF-16 BE |
 
   Scenario Outline: An attachment Antigravity cannot take is refused with a reason
     When the user sends an Antigravity message with <attachment>
@@ -680,6 +950,15 @@ Feature: Antigravity
     When a command Antigravity ran exits with code 2
     Then the command is shown with its output, its working folder and the exit code 2
 
+  # Upstream #38837: the kept end of a long output could begin with half an emoji.
+  @backlog @shared
+  Scenario: Long Antigravity command output is cut before an emoji, not through it
+    Given an Antigravity command printed more than is kept, with an emoji where the kept part begins
+    When the user opens the command's details
+    Then the details say once that the start of the output was left out
+    And no broken character follows that notice
+    And the last line the command printed is there
+
   Scenario: An Antigravity turn that will not stop has its process stopped
     Given the user interrupted an Antigravity turn
     When Antigravity has not confirmed the stop after 15 seconds
@@ -694,6 +973,16 @@ Feature: Antigravity
     Then the command is shown as stopped
     And the command is no longer shown as running in the background
     And the Antigravity process is closed
+
+  # Upstream #38916: Antigravity 1.5.11 ends its background command when told to cancel with no
+  # prompt open, so its process can stay. The passing scenario above closes the process.
+  @backlog
+  Scenario: Stopping Antigravity while it waits for a command ends the command and keeps Antigravity
+    Given Antigravity ended its prompt while a command it waits for still runs
+    When the user stops the thread
+    Then the command's process ends, and the command and the turn are shown as stopped
+    And the next message goes to the same Antigravity process
+    But sending a message instead of stopping leaves the command running
 
   Scenario: Stop during an Antigravity turn still cancels only that turn
     Given an Antigravity turn is running with a command it started in the background
@@ -711,11 +1000,39 @@ Feature: Antigravity
     Then the user is told Antigravity cannot compact its conversation
     And the work log does not show "Context compacted"
 
+  # Upstream #35621: a thread never listed the commands its own Antigravity session announced.
+  @backlog @shared
+  Scenario: Antigravity's own slash commands are offered in its threads
+    Given the Antigravity session of a thread announced the commands "/swarm" and "/goal"
+    When the user types "/" in that thread's composer
+    Then "/swarm" and "/goal" are offered
+
+  # Upstream #37020: newer Antigravity runtimes advertise compaction and were still refused. Once the MC
+  # carries this it replaces the scenario above, which stays true only for a runtime that does not.
+  @backlog
+  Scenario Outline: /compact in an Antigravity thread follows what its session advertises
+    Given an Antigravity thread whose session <advertises> a compact command
+    When the user compacts the Antigravity thread with "/compact"
+    Then <outcome>
+
+    Examples:
+      | advertises         | outcome                                                                             |
+      | advertises         | Antigravity is sent "/compact" alone, once, and the work log shows the compaction   |
+      | does not advertise | the user is told this session cannot compact, and nothing is sent to Antigravity    |
+
   Scenario: Antigravity can read a file the user attached although it is outside the workspace
     Given the user attached a file to an Antigravity message
     When Antigravity asks for that file at the path the message names
     Then Antigravity receives the file's contents
     And a path outside both the workspace and HAL-C2's attachments is still refused
+
+  # Upstream #37997: told of the attachments folder too, Antigravity ran its commands there.
+  @backlog @priority-high
+  Scenario: Antigravity runs its commands in the thread's workspace
+    Given an Antigravity thread works in "/work/shop"
+    When Antigravity runs "pwd" without naming a folder
+    Then the command prints "/work/shop"
+    And Antigravity can still read a file the user attached
 
   Scenario: An Antigravity subagent batch says what it started
     When Antigravity starts a subagent batch
@@ -734,10 +1051,26 @@ Feature: Antigravity
       | is stopped by the user | interrupted |
       | fails                  | failed      |
 
+  # Upstream #39519: a subagent Antigravity had killed before it answered kept the thread working.
+  @backlog @mc @shared
+  Scenario: A subagent Antigravity kills does not keep the turn running
+    Given Antigravity started a subagent that has sent nothing back
+    When Antigravity kills that subagent and ends its turn
+    Then the subagent is no longer shown as running
+    And the turn is finished without the user pressing Stop
+
   Scenario: A failed Antigravity subagent batch shows what went wrong
     When an Antigravity subagent batch fails
     Then the batch is shown as failed
     And its output is shown as its result
+
+  # Upstream #38227: after a rewind, the subagents of the turns that were kept were looked for in the new
+  # conversation and came up empty.
+  @backlog
+  Scenario: Subagents of turns kept by a rewind can still be opened
+    Given an Antigravity thread whose first turn ran a subagent batch
+    When the user rewinds the thread to the end of that turn and sends a message
+    Then the batch of the first turn still shows what its subagents did
 
   Scenario: An Antigravity runtime that cannot be set up fails the turn with the reason
     Given the Antigravity runtime cannot be set up for the instance
@@ -921,6 +1254,14 @@ Feature: Antigravity
     Then the tool is shown as a command with that command line and its working folder
     And a command that exited with an error code is not shown as a failed tool for that reason alone
 
+  # Upstream #39474: a tool Antigravity reaches through its own "call_mcp_tool" read only "Ran
+  # command".
+  @backlog @mc @shared
+  Scenario: A connector's tool Antigravity calls indirectly is shown as that tool
+    Given Antigravity calls the tool "list_pages" of "chrome-devtools" through its own "call_mcp_tool"
+    Then the thread shows the call as "list_pages" of "chrome-devtools", with its input and answer
+    And it is not counted among the commands that ran
+
   Scenario: Images inside Antigravity tool results are not kept, but a local image is still shown
     When an Antigravity tool result carries an inline image and names a local image file
     Then the inline image is not stored with the thread
@@ -932,6 +1273,21 @@ Feature: Antigravity
     Then each piece of text keeps its last 8,000 characters under "[Earlier output truncated]"
     And at most 512 entries and 64,000 characters of one tool report are kept
     And what Antigravity writes as its answer is not shortened
+
+  # Upstream #39697: a long command cut at an emoji was stored with half of it.
+  @backlog @mc @priority-low
+  Scenario: A long Antigravity command is cut beside an emoji, not through it
+    When Antigravity runs a command of more than 8,000 characters with an emoji where it is cut
+    Then the command shown and the one kept as the tool's input hold the emoji whole or not at all
+    And each is marked as cut once
+
+  # Upstream #39686: Antigravity counts thinking in its output since 1.5, and it was added a second
+  # time.
+  @backlog @mc
+  Scenario: Antigravity's thinking tokens are counted once
+    When an Antigravity turn reports 2181 input, 12119 cached input and 23 output tokens, 19 of them thinking
+    Then the turn's token usage is 14300 input tokens, 12119 of them cached
+    And 23 output tokens, 19 of them reasoning
 
   Scenario: A tool of another server that is named like Antigravity's subagent tool is not a subagent batch
     Given an MCP server offers a tool called "start_subagent"
@@ -956,6 +1312,21 @@ Feature: Antigravity
       | version | status  |
       | 1.1.1   | unknown |
       | 1.2.0   | unknown |
+
+  # Upstream #38970: runtimes from before the native CLI still started and said nothing. Several passing
+  # scenarios here (sign-in before 1.1.1, versions 1.4.x) describe runtimes this would refuse.
+  @backlog
+  Scenario Outline: An Antigravity older than 1.5 is refused and the user told what to update
+    Given Antigravity runs from <source> and says it is version "1.4.5" when it starts
+    When the user sends a message to Antigravity
+    Then nothing is sent to Antigravity and the turn fails naming version "1.4.5"
+    And it says to update <update>
+
+    Examples:
+      | source                       | update                         |
+      | HAL-C2's own install         | it in Antigravity's setup      |
+      | the instance's binary path   | the program at that path       |
+      | the MC's path                | the program at that path       |
 
   @backlog @mc @plugin-antigravity
   Scenario Outline: The agent is downloaded for each supported platform
@@ -994,13 +1365,25 @@ Feature: Antigravity
     And no Google sign-in address is shown in the error
     And a failed check of a new runtime keeps the previous one
 
+  # Upstream #38864: newer releases title the call "Run mcp_…_html_render", which was not recognised.
   # Upstream #19796: a published page reported as "Running html_render" was hidden.
   @backlog
-  Scenario: An HTML page Antigravity publishes shows in the thread
+  Scenario Outline: An HTML page Antigravity publishes shows in the thread
     When Antigravity publishes an HTML page in the thread
-    And Antigravity reports the call only as "Running html_render"
+    And Antigravity reports the call only as "<title>"
     Then the page shows in the thread as a published page
     And a publish that failed shows no page
+
+    Examples:
+      | title                      |
+      | Running html_render        |
+      | Run mcp_hal-c2_html_render |
+
+  # Upstream #38898: the page was published, but its result came wrapped in the terminal's output.
+  @backlog
+  Scenario: An HTML page Antigravity publishes through its terminal shows in the thread
+    When Antigravity publishes an HTML page by calling HAL-C2's tool from a terminal command
+    Then the page shows in the thread as a published page
 
   # Upstream #26876: Antigravity listed only Gemini models and had no thinking control.
   Scenario: Antigravity lists the account's Claude and GPT models alongside Gemini
@@ -1042,6 +1425,24 @@ Feature: Antigravity
     When Antigravity 1.4.5 starts subagents with its "invoke_subagent" tool
     Then their activity is shown as a subagent batch
 
+  # Upstream #38966: Antigravity 1.5 subagents were shown as an ordinary tool and the turn ended without them.
+  @backlog @shared
+  Scenario: A turn stays open while the Antigravity 1.5 subagent it started is at work
+    Given Antigravity 1.5 started a subagent with its "invoke_subagent" tool
+    When Antigravity says it is waiting for the subagent and stops writing
+    Then the subagent is shown as running
+    And the turn is not finished
+    When the subagent reports
+    Then Antigravity answers with its result and the turn ends
+
+  # Upstream #39165: Antigravity 1.5 takes a message into a running turn; steering used to stop its commands and subagents.
+  @backlog @shared
+  Scenario: Steering an Antigravity 1.5 turn keeps its running work
+    Given an Antigravity 1.5 turn has a command and a subagent running
+    When the user steers the turn with "use the new API"
+    Then the command and the subagent run on
+    And the same turn answers "use the new API"
+
   # Upstream #28629: the runtime ended quota and provider errors as ordinary replies; the turn
   # now fails on what Antigravity recorded, never on the reply's wording.
   Scenario Outline: An Antigravity turn that ended on <error> fails
@@ -1072,6 +1473,14 @@ Feature: Antigravity
       | running a tool                          |
       | running a subagent                      |
 
+  # Upstream #39395: the time the computer slept counted as silence, so turns failed on waking.
+  @backlog
+  Scenario: The computer going to sleep does not time out an Antigravity turn
+    Given an Antigravity turn has been silent for five minutes
+    When the MC's machine sleeps for two hours and wakes
+    Then the turn is still running
+    And it fails for silence only after 15 more minutes awake without output
+
   # Upstream #28629
   @backlog @shared
   Scenario: The work of an Antigravity subagent can be read
@@ -1080,12 +1489,29 @@ Feature: Antigravity
     Then the subagent's role, prompt, tool calls and answer are shown
     And none of it can be changed
 
+  # Upstream #39004: Antigravity 1.5 keeps its subagents' records elsewhere, so their work read as missing.
+  @backlog @shared
+  Scenario: The work of an Antigravity 1.5 subagent can be read
+    Given an Antigravity 1.5 turn started a subagent that read "src/cart.ts"
+    When the user opens that subagent's work
+    Then the subagent's role, prompt and steps are shown
+    And the user is not told there is no record of it
+
   # Upstream #28629: a batch is matched to its record only when nothing else could own it.
   @backlog @shared
   Scenario: Subagent work that cannot be matched to its record says so
     Given two Antigravity subagent batches in one session were started with the same text
     When the user opens the work of one of them
     Then the user is told there is no record of that subagent's work
+
+  # Upstream #39855: the first step kept of a long record was dropped when the limit fell exactly
+  # before it.
+  @backlog @mc @priority-low
+  Scenario: A long record of an Antigravity subagent's work starts at its first whole step
+    Given the record of a subagent's work is longer than the part HAL-C2 reads
+    When the user opens the subagent's work
+    Then every step that lies whole in that part is shown, the first one included
+    And a step that is cut off at its start is left out
 
   # Upstream #28629: video uploads became plain file paths. Antigravity takes one, up to 20 MiB,
   # from 1.4.5 on and on a Gemini model; any other gets the file's saved path.
@@ -1171,6 +1597,14 @@ Feature: Antigravity
       | "agy" on Windows, installed as "agy.exe"         |
       | a version manager's "agy" shim, such as mise's   |
 
+  # Upstream #37916: the agy CLI on the PATH was not found unless the user typed it as the binary path.
+  @shared @backlog
+  Scenario: The Antigravity CLI on the PATH is used when nothing else is set
+    Given the "agy" CLI is on the MC's path, with no binary path set and no runtime installed by HAL-C2
+    When the user enables Antigravity
+    Then Antigravity is shown as installed, and its threads run on that CLI
+    But a binary path the user set, or a runtime HAL-C2 installed, comes first
+
   # Upstream #25211: a browser-suppression check slower than five seconds failed the session.
   Scenario: A slow start of Antigravity's browser check does not fail the thread
     Given the machine is busy and Antigravity's browser check takes ten seconds to start
@@ -1201,11 +1635,32 @@ Feature: Antigravity
     When the user installs the Antigravity runtime
     Then the install finishes
     And the runtime, its sign-in and its browser check run without that pipe name
+
+  # Upstream #29279: Windows refuses to move a folder while a virus scan holds a file in it.
+  @backlog
+  Scenario: Installing Antigravity on Windows waits out a file another program holds
+    Given the MC runs on Windows and a virus scan holds the downloaded runtime for a few seconds
+    When the user installs the Antigravity runtime
+    Then the install succeeds once the scan lets go
+    And a file still held after ten seconds fails the install and keeps the previous runtime
   # Upstream #32425: Antigravity's limits were read from a host that no longer metered quota.
   @backlog
   Scenario: Antigravity's limits come from its metered quota
     When the MC reads Antigravity's limits
     Then they come from the host that meters its quota
+
+  # Upstream #38957: from 1.5 Antigravity keeps its sign-in elsewhere, so a signed-in user was told to sign in.
+  @backlog
+  Scenario Outline: A signed-in Antigravity CLI shows its limits wherever it keeps the sign-in
+    Given Antigravity 1.5 or newer is signed in with Google and keeps the sign-in in <place>
+    When the MC reads Antigravity's limits
+    Then the account's 5-hour and weekly limits are shown
+    And the user is not told to sign in with Google
+
+    Examples:
+      | place                       |
+      | a file in its own profile   |
+      | the system's keyring        |
 
   # Upstream #33991: Gemini 4 Carbon's own quota read as the generic "Gemini · Weekly".
   @backlog
@@ -1250,6 +1705,15 @@ Feature: Antigravity
     And a release from an unexpected host or withdrawn by the manifest is rejected
     And clicking Reinstall after updating re-checks the active version instead of downgrading to the pin
 
+  # Upstream #38740: every update left the runtime before it on disk, gigabytes in all.
+  @backlog
+  Scenario: Updating the Antigravity runtime removes the versions nothing runs
+    Given the Antigravity runtime was updated twice and a thread still runs on the version before the newest
+    When the newest version is activated
+    Then the oldest version is removed from disk
+    And the version the thread runs on is kept until the MC next starts or updates the runtime
+    And then only the active version is left
+
   # Upstream #32182: large skill bodies leave Antigravity's discovery budget intact.
   Scenario: Large skill bodies leave Antigravity's discovery budget intact
     Given the skill descriptions fit the scan budget but their bodies exceed it
@@ -1264,6 +1728,14 @@ Feature: Antigravity
     Then it downloads a checksum-verified release from the native CLI channel and launches "agy acp"
     And the existing profile directory, login and conversation history are preserved
 
+  # Upstream #36035: only the instance an update was started from read its models again, and a disabled one read none.
+  @backlog
+  Scenario: An Antigravity update refreshes the models of every instance that uses it
+    Given the Antigravity instances "Work" and "Personal" use the managed runtime, "Lab" has its own binary path and "Old" is disabled
+    When the user updates the managed runtime from "Old"
+    Then "Work" and "Personal" each read their models once from the updated runtime
+    And "Lab" and "Old" do not read their models
+
   # Upstream #35409: Antigravity native /goal capability negotiation and unsupported goal-control guidance.
   @backlog @mc @plugin-antigravity
   Scenario: Antigravity advertises native goals and explains how to stop an active goal
@@ -1271,3 +1743,19 @@ Feature: Antigravity
     When a session finishes capability negotiation
     Then native goal support is recorded for the thread
     And an unsupported goal-stop control fails with guidance to interrupt the running turn before asking Antigravity to stop the goal
+
+  # Upstream #38955: after a restart only HAL-C2's own commands were offered in an Antigravity thread.
+  @backlog @shared
+  Scenario: Antigravity's own slash commands are offered again after the MC restarts
+    Given an Antigravity thread whose composer offered "/goal" and "/plan"
+    When the MC restarts and the thread's Antigravity session is open again
+    Then typing "/" in the composer offers "/goal" and "/plan"
+
+  # Upstream #36495: a thread's own id and its way to HAL-C2's tools never reached the commands Antigravity ran.
+  @backlog
+  Scenario: Commands Antigravity runs know their thread and can reach HAL-C2's tools
+    Given the Antigravity account's organisation removes the MCP servers it is given
+    When the agent of an Antigravity thread runs a command in its shell
+    Then the command's environment names that thread
+    And the command can call HAL-C2's tools as that thread
+    But reading models, signing in and writing titles are given no thread

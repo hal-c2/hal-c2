@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39131
+#   https://github.com/pingdotgg/t3code/pull/39598
+#   https://github.com/pingdotgg/t3code/pull/38114
+#   https://github.com/pingdotgg/t3code/pull/37870
 #   https://github.com/pingdotgg/t3code/pull/35764
 #   https://github.com/pingdotgg/t3code/pull/35767
 #   https://github.com/pingdotgg/t3code/pull/25244
@@ -45,6 +49,14 @@ Feature: Project and environment identity
   Scenario: Repository roots retain trailing spaces
     When the MC identifies a repository whose root name ends in a space
     Then the identity belongs to that exact directory
+
+  # Upstream #38114: a folder name ending in a carriage return, or holding a line feed, was cut before
+  # git was asked about it.
+  @mc @backlog @priority-low
+  Scenario: Repository roots with line breaks in their names are identified
+    When the MC identifies a checkout whose folder name ends in a carriage return
+    And a bare repository whose folder name holds a line feed
+    Then each identity belongs to that exact directory
 
   # Upstream #35764: gh default remote lookup ignores an inherited GIT_DIR.
   @mc
@@ -118,6 +130,14 @@ Feature: Project and environment identity
       And the checkout also has "public/brand/mark.png"
       When a client asks for the icon of "shop"
       Then "public/brand/mark.png" is served
+
+    # Upstream #37870: looking for an icon link read a page of any size whole.
+    @mc @backlog @priority-low
+    Scenario: A huge page does not hold up finding a project's icon
+      Given the checkout of "shop" has an "index.html" of 200 MB that links its icon near the top
+      When a client asks for the icon of "shop"
+      Then at most the first 128 KiB of "index.html" are read
+      And the icon it links is served
 
     # Legacy: apps/server/src/project/ProjectFaviconResolver.ts (findExistingFile)
     # Likely already implemented: apps/server-ex/lib/hal_c2/project_favicon.ex
@@ -248,6 +268,7 @@ Feature: Project and environment identity
       When an hour passes
       Then "shop" shows the image file "assets/logo.png" from a new address
 
+    # Upstream #39131: a monogram of three letters is refused before it is saved.
     @desktop
     Scenario Outline: Monograms take one or two letters or numbers
       When the user types "<text>" as the monogram of "shop"
@@ -468,6 +489,19 @@ Feature: Project and environment identity
       Given a client is connected to "laptop"
       When the user adds the theme file "themes/sunset.json"
       Then the client is offered the theme "sunset" within a few seconds
+
+    # Upstream #39598: after the themes folder was replaced the MC kept watching the old one.
+    @backlog @mc
+    Scenario Outline: Theme changes still reach clients after <change>
+      Given a client is connected to "laptop"
+      When the user replaces <change> and then edits "themes/sunset.json" in it
+      Then the client is offered the edited theme within a few seconds
+
+      Examples:
+        | change                                  |
+        | the themes folder                       |
+        | the folder the themes folder links to   |
+        | the folder that holds the linked folder |
 
     @mc
     Scenario: Removing a theme file withdraws the theme

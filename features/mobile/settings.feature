@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39154
+#   https://github.com/pingdotgg/t3code/pull/38196
+#   https://github.com/pingdotgg/t3code/pull/37553
+#   https://github.com/pingdotgg/t3code/pull/37893
+#   https://github.com/pingdotgg/t3code/pull/37954
 #   https://github.com/pingdotgg/t3code/pull/33169
 #   https://github.com/pingdotgg/t3code/pull/24766
 #   https://github.com/pingdotgg/t3code/pull/18381
@@ -277,6 +282,14 @@ Feature: Settings that belong to the phone
       When the user tries to leave the task
       Then the user is told to wait for the task to finish saving
 
+    # Upstream #39154: the link emptied the form of the task that was still being saved.
+    @backlog @mobile @priority-low
+    Scenario: A link to a new scheduled task leaves a task that is saving as it is
+      Given the user is saving changes to a scheduled task
+      When the user opens a link to a new scheduled task
+      Then the user is told to wait for the task to finish saving
+      And the form still shows the name and prompt of the task being saved
+
     @backlog @mobile
     Scenario: Without a connected environment no task can be created
       Given no environment is connected
@@ -334,6 +347,16 @@ Feature: Settings that belong to the phone
       When the user opens the settings scope
       Then "Office Mac" is not offered
       And the settings pages apply to "My MacBook" only
+
+    # Upstream #38196: changing the scope while a chosen environment was away dropped it, or brought back
+    # one the user had left out.
+    @backlog @mobile
+    Scenario: Changing the settings scope keeps a chosen environment that is away
+      Given the user chose "My MacBook" and "Office Mac" for the settings scope and left out "Lab" and "Attic"
+      And "Office Mac" is disconnected
+      When the user also chooses "Lab"
+      And "Office Mac" connects again
+      Then "My MacBook", "Office Mac" and "Lab" are chosen and "Attic" is not
 
     @backlog @mobile
     Scenario: The user narrows settings to one project
@@ -643,11 +666,14 @@ Feature: Settings that belong to the phone
       When the user presses Back without leaving the field first
       Then the branch prefix "ana/" is saved
 
+    # Upstream #37553: Language moved from the top of Settings into General, and searching "language" leads there.
+    # Upstream #37893: adds Swedish and translates every mobile screen.
+    # Upstream #37954: the phone's translations match every string it shows.
     # Upstream #33169: mobile Settings lets the user pick the UI language or follow the device language.
     @backlog @mobile
     Scenario: Switching the interface language on mobile and returning to System default
-      When the user opens Language in Settings
-      Then System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어 and Русский are offered
+      When the user opens Language in the General settings, or finds it by searching for "language"
+      Then System default, English, Español, 中文（简体）, Português (Brasil), Français, Deutsch, 日本語, 한국어, Русский and Svenska are offered
       When the user chooses "Español"
       Then the mobile interface switches to Spanish
       When the user chooses "System default"

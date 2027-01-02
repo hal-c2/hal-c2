@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39260
+#   https://github.com/pingdotgg/t3code/pull/38998
 #   https://github.com/pingdotgg/t3code/pull/22106
 #   https://github.com/pingdotgg/t3code/pull/24020
 #   docs/user/terminal.md
@@ -223,6 +225,33 @@ Feature: Terminal tabs and splits
       Then terminal 1 does not return to the terminal list
       When terminal 1 is opened again later
       Then terminal 1 appears in the terminal list again
+
+    # Upstream #38998: the drawer kept the tab of a terminal another client had closed.
+    @backlog @desktop
+    Scenario Outline: A terminal another client closed leaves the desktop's drawer
+      Given the desktop shows terminals 1 and 2 of the thread side by side with terminal 1 active
+      When another client closes terminal 2 <when>
+      Then only terminal 1 is in the drawer
+      And terminal 1 is still active
+
+      Examples:
+        | when                           |
+        | while the desktop is connected |
+        | while the desktop is offline   |
+
+    # Upstream #38998: terminals that come back after a restart are not taken for closed ones.
+    @backlog @desktop
+    Scenario: The drawer keeps its layout while terminals come back after an MC restart
+      Given the desktop shows terminals 1 and 2 of the thread side by side
+      When the MC restarts and its terminals are opened again one after the other
+      Then both terminals are back side by side in the drawer
+
+    # Upstream #39260: the drawer opened and shut again at once after the last terminal had been closed.
+    @backlog @desktop
+    Scenario: The drawer opens at the first try after its last terminal was closed
+      Given the user closed the thread's only terminal
+      When the user opens the terminal drawer
+      Then the drawer stays open with a new terminal
 
     @desktop
     Scenario: A new terminal is not dropped while the MC's list catches up

@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39422
+#   https://github.com/pingdotgg/t3code/pull/39817
+#   https://github.com/pingdotgg/t3code/pull/39772
+#   https://github.com/pingdotgg/t3code/pull/39676
+#   https://github.com/pingdotgg/t3code/pull/30471
+#   https://github.com/pingdotgg/t3code/pull/38636
+#   https://github.com/pingdotgg/t3code/pull/38973
+#   https://github.com/pingdotgg/t3code/pull/26752
+#   https://github.com/pingdotgg/t3code/pull/26751
+#   https://github.com/pingdotgg/t3code/pull/33773
 #   https://github.com/pingdotgg/t3code/pull/29149
 #   https://github.com/pingdotgg/t3code/pull/36360
 #   https://github.com/pingdotgg/t3code/pull/35913
@@ -141,6 +151,14 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Then it receives every project of this MC that is not deleted, paged
     And reading project "nowhere" fails with "The project was not found."
 
+  # Upstream #39676: agents were shown the actions stored with the project, not the ones saved in
+  # Settings that run.
+  @backlog @mc
+  Scenario: Reading a project shows the actions HAL-C2 runs for it
+    Given project "demo" was created with the action "Lint" and its Settings now hold only "Test"
+    When the agent of "caller" lists the projects or reads "demo"
+    Then "demo" has the action "Test" and not "Lint"
+
   # Legacy: apps/server/src/mcp/toolkits/project/tools.ts and handlers.ts (hal_c2_project_list)
   @mc
   Scenario Outline: A page of the project list holds 20 projects unless the agent asks for more
@@ -200,6 +218,19 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Given project "scratch" has threads "s1" and "s2"
     When the agent of "caller" deletes project "scratch" with force
     Then "s1" and "s2" are deleted and project "scratch" is deleted
+
+  # Upstream #33773: one forced delete removed the built-in "No project" and every thread in it.
+  @mc @backlog @priority-high
+  Scenario Outline: An agent cannot delete the built-in No project
+    Given "No project" has a pinned thread and a running thread
+    When the agent of "caller" deletes "No project" <how>
+    Then the delete is refused, saying the user can remove it in Settings
+    And both threads are still there
+
+    Examples:
+      | how           |
+      | with force    |
+      | without force |
 
   @mc
   Scenario: Cloning a repository as a project
@@ -415,6 +446,159 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     When the agent of "caller" lists its pull requests
     Then it receives 10 and 11 and the chain they form
 
+  # Upstream #26751: agents read pull requests through the MC's sign-in for the host instead of its command line tool.
+  @backlog @mc
+  Scenario: An agent reads its branch's pull request through the MC
+    Given the agent's thread is on the branch of the pull request "acme/app#12"
+    When the agent reads a pull request without giving a number
+    Then it gets the summary, checks, diff and unresolved review threads of "acme/app#12"
+    And a conversation or diff too long for one answer comes in pages
+    And the MC's own sign-in for the host is used
+
+  # Upstream #26751: part of the same change.
+  @backlog @mc
+  Scenario: A pull request an agent opens through the MC is linked to its thread
+    Given the agent's thread has pushed commits and no pull request
+    When the agent opens a draft pull request with its own title and description
+    Then the draft is on the host with that title and description
+    And the agent's thread is linked to it
+    But when the branch already has an open pull request, the agent is given that one
+
+  # Upstream #39817: GitLab takes a draft by its title, "Draft: ...", which is not added twice.
+  # Upstream #39772: the pull request was opened ready for review and made a draft seconds later, so
+  # CI ran in full.
+  @backlog @mc
+  Scenario Outline: A draft an agent opens on <host> is a draft from the start
+    Given the agent's thread has pushed commits to a repository on <host>
+    When the agent opens a draft pull request through the MC
+    Then the host never shows it as ready for review
+    And a pull request opened without asking for a draft is ready for review
+
+    Examples:
+      | host         |
+      | GitHub       |
+      | Azure DevOps |
+      | GitLab       |
+
+  # Upstream #26751: part of the same change.
+  @backlog @mc
+  Scenario Outline: An agent changes a pull request through the MC
+    Given the open pull request "acme/app#12"
+    When the agent asks the MC to <change>
+    Then the host shows <result>
+
+    Examples:
+      | change                                          | result                                |
+      | change its title and description                | the new title and description         |
+      | mark the draft ready for review                 | it is ready for review                |
+      | add a label and ask the team "acme/web" to look | the label and the requested reviewer  |
+      | close it                                        | it is closed                          |
+      | reopen it after closing it                      | it is open                            |
+      | reply to a review thread and resolve it         | the reply, and the thread as resolved |
+      | comment on it                                   | the comment                           |
+
+  # Upstream #26751: a comment on a line the diff does not show fails before anything is posted.
+  @backlog @mc
+  Scenario: An agent's review is posted whole or not at all
+    Given the diff of "acme/app#12" shows line 14 of "src/cart.ts" but not line 400
+    When the agent requests changes with a comment on line 14
+    Then the host shows the review with its comment on that line
+    When the agent posts a review with one comment on line 14 and one on line 400
+    Then the agent is told line 400 is not in the diff
+    And nothing of that review is posted
+
+  # Upstream #26751: a merge names the commit the agent looked at.
+  @backlog @mc @priority-high
+  Scenario: An agent merges a pull request only at the commit it looked at
+    Given the agent read "acme/app#12" at commit "abc123"
+    And someone pushed another commit to it since
+    When the agent asks the MC to merge "acme/app#12" at "abc123"
+    Then the merge is refused because the pull request has moved on
+    And "acme/app#12" stays open
+
+  # Upstream #38973: merging only the bottom of a stack restarted the checks of every layer above it.
+  @backlog @mc @plugin-github
+  Scenario: An agent lands a stack of pull requests in one merge
+    Given the open GitHub stack "acme/app#12", "acme/app#13" and "acme/app#14", lowest first
+    When the agent asks the MC to merge "acme/app#14" with its stack
+    Then all three are merged together
+    But when any of them was pushed to since it was read, none is merged
+
+  # Upstream #38973: part of the same change.
+  @backlog @mc @plugin-github @priority-low
+  Scenario Outline: A stack merge that cannot be made says why
+    When the agent asks the MC to merge a pull request with its stack and <problem>
+    Then the agent is told why and nothing is merged
+
+    Examples:
+      | problem                                    |
+      | the pull request is not part of a stack    |
+      | it also asks to merge once the checks pass |
+
+  # Upstream #26751: the tools are listed only where they can work.
+  @backlog @mc
+  Scenario Outline: Pull request reading and writing is offered to agents only where the MC reads the host
+    Given the agent's project has <remote>
+    When the agent lists its HAL-C2 tools
+    Then the tools that read, open and merge pull requests are <listed>
+
+    Examples:
+      | remote                                | listed     |
+      | a remote on GitHub                    | listed     |
+      | no remote                             | not listed |
+      | a remote on a host the MC cannot read | not listed |
+
+  # These tools act with the MC's own sign-in for the host, which can do more than the agent's user asked
+  # of it, so the limits are the MC's to keep. The limits are HAL-C2's; upstream #26751 states none.
+  @backlog @mc @priority-high
+  Scenario Outline: Who may change a pull request through the MC
+    Given an agent that <access>
+    When it asks the MC to <change> of its project's repository
+    Then the request is refused, saying why
+    And nothing changes on the host
+
+    Examples:
+      | access                                                  | change                                     |
+      | runs in read-only mode                                  | merge a pull request                       |
+      | runs in plan mode                                       | open a pull request                        |
+      | belongs to a turn that has ended                        | close a pull request                       |
+      | is outside HAL-C2 and was not given pull request access | post a review on a pull request            |
+      | is outside HAL-C2 and was not given pull request access | run the failing checks of a pull request again |
+
+  @backlog @mc @priority-high
+  Scenario Outline: An agent changes only pull requests of its own project's repositories
+    Given the agent's project has the remote "acme/app"
+    When the agent asks the MC to <change>
+    Then the request is refused, naming the repositories it may change
+    And nothing changes in "other/repo"
+
+    Examples:
+      | change                                               |
+      | merge "other/repo#7"                                 |
+      | merge "other/repo#7" with its stack                  |
+      | comment on "other/repo#7"                            |
+      | run the failing checks of "other/repo#7" again       |
+
+  # Upstream #26752: agents read failing CI by the check's name, without looking up run ids.
+  @backlog @mc
+  Scenario: An agent reads the logs of a pull request's failing checks
+    Given the checks "test" and "lint" of "acme/app#12" failed and "build" passed
+    When the agent asks the MC for the CI logs of "acme/app#12"
+    Then it gets the end of the logs of "test" and "lint"
+    When it asks for the log of "build" alone
+    Then it gets the end of the log of "build"
+    When it asks for the log of a check "deploy" that does not exist
+    Then it is told the names of the checks there are
+
+  # Upstream #26752: after a re-run the thread waits for the checks again instead of looking finished.
+  @backlog @mc
+  Scenario: An agent runs a pull request's failing checks again
+    Given the agent's thread watches "acme/app#12", whose check "test" failed
+    When the agent asks the MC to run the failing checks again and ends its turn
+    Then "test" runs again on the host
+    And the thread waits on the checks rather than returning to the user as done
+    But a check the host cannot run again is named, with where to run it from
+
   # Upstream #18143: agents asked to prepare review guides had no tool to call.
   @backlog @mc @priority-low
   Scenario Outline: An agent starts review guides for several pull requests at once
@@ -474,6 +658,15 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the continuation starts in the worktree
     Then the thread does not show the run before the handoff as interrupted
 
+  # Upstream #39422: the handoff ended the agent's session while its own call was open, and the thread
+  # read as waiting on that call for good.
+  @backlog @mc @shared @plugin-antigravity
+  Scenario: A handoff by an ACP agent does not leave the thread waiting on the handoff
+    Given "caller" runs on Antigravity
+    When the agent of "caller" hands off to a worktree on new branch "feature/x" without a continuation prompt
+    Then the handoff's call in the timeline has ended
+    And "caller" is idle and ready for the next message, not waiting
+
   # Upstream #27588: an agent's clone took the two-minute deadline of a clone a client waits on,
   # and its failure did not say it had timed out.
   @mc
@@ -487,6 +680,22 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
   Scenario: A project model accepts null options
     When an agent updates the project's default model with null options
     Then the update succeeds as if the options were omitted
+
+  # Upstream #30471: creating a project with a default model succeeded and silently dropped the model.
+  # Its other half, naming a linked environment's access in a refusal, went with links (connections/links.feature).
+  @backlog @mc @priority-low
+  Scenario: Creating a project with a default model is refused, not done without the model
+    When an agent asks to create a project from a folder and gives it a default model
+    Then the request is refused, saying to set the default model on the project afterwards
+    And no project is created
+
+  # Upstream #38636: an agent was told a project had no default model although Settings held one.
+  @mc @backlog
+  Scenario: Reading a project tells an agent the default model saved in Settings
+    Given the user set the default model of "demo" in Settings
+    When an agent reads or lists the projects
+    Then "demo" is given with that default model
+    But a default on a provider that is turned off or removed is given as none, as new threads treat it
 
   # Upstream #35913: read_pull_request_guide reads no-checkout hosts through the caller's project.
   @backlog @mc

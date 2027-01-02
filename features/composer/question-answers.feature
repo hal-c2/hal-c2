@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39569
+#   https://github.com/pingdotgg/t3code/pull/38005
+#   https://github.com/pingdotgg/t3code/pull/37398
+#   https://github.com/pingdotgg/t3code/pull/38476
 #   https://github.com/pingdotgg/t3code/pull/35897
 #   https://github.com/pingdotgg/t3code/pull/35574
 #   https://github.com/pingdotgg/t3code/pull/36357
@@ -205,6 +209,7 @@ Feature: Answering the agent's questions from the composer
       | the user stops the turn         |
       | the turn ends without an answer |
 
+  # Upstream #38005: stopped or expired questions return their attached files to the composer.
   # #3511: the files and review comments held with an answer were dropped with it.
   @shared
   Scenario Outline: A question that ends unanswered here returns its answer's files and review comments to the thread draft
@@ -218,6 +223,14 @@ Feature: Answering the agent's questions from the composer
       | ending                          |
       | the user stops the turn         |
       | the turn ends without an answer |
+
+  # Upstream #39569: a screenshot still being prepared was lost with the question.
+  @backlog @desktop @mobile
+  Scenario: A screenshot still being prepared when a question ends goes to the thread draft
+    Given the user pasted "screenshot.png" into an answer and it is still being prepared
+    When the user stops the turn, or the question expires, and then opens another thread
+    Then "screenshot.png" is in the first thread's draft once it is ready
+    And an image the draft has no room for is named to the user, and nothing waiting to be sent goes without it
 
   # #3659: during a queued-message edit an ended answer's review comments showed in the edit.
   @shared
@@ -368,6 +381,13 @@ Feature: Answering the agent's questions from the composer
   Scenario: A question asked during a turn still lets the user stop the turn
     Given the agent asked the question while its turn is still running
     Then the user can stop the turn as well as answer the question
+
+  # Upstream #37398: on the phone a long question covered the composer and its Stop.
+  @backlog @mobile @priority-high
+  Scenario: The phone still offers Stop while a question fills the screen
+    Given the agent asked four questions at once while its turn is running
+    When the questions are open on the phone and cover the composer
+    Then the user can stop the turn without closing the questions first
 
   @desktop @priority-low
   Scenario: Files cannot be removed from an answer that is on its way
@@ -522,3 +542,12 @@ Feature: Answering the agent's questions from the composer
       | a modal dialog         |
       | an open menu or popup  |
       | a select or combobox   |
+
+  # Upstream #38476: a digit typed into a simulator answered the question waiting in the thread.
+  @backlog @desktop
+  Scenario: A number typed into a device does not answer a pending question
+    Given the agent is asking a question with numbered choices
+    And the user is typing into an iOS Simulator or Android Emulator in the Device panel
+    When the user types "name2@example.com" on the device
+    Then the device receives all of it
+    And the question is still waiting for its answer

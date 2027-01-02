@@ -1,4 +1,15 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38395
+#   https://github.com/pingdotgg/t3code/pull/37682
+#   https://github.com/pingdotgg/t3code/pull/37681
+#   https://github.com/pingdotgg/t3code/pull/37267
+#   https://github.com/pingdotgg/t3code/pull/37158
+#   https://github.com/pingdotgg/t3code/pull/37143
+#   https://github.com/pingdotgg/t3code/pull/37301
+#   https://github.com/pingdotgg/t3code/pull/37280
+#   https://github.com/pingdotgg/t3code/pull/37109
+#   https://github.com/pingdotgg/t3code/pull/38553
+#   https://github.com/pingdotgg/t3code/pull/38443
 #   https://github.com/pingdotgg/t3code/pull/29143
 #   https://github.com/pingdotgg/t3code/pull/33774
 #   https://github.com/pingdotgg/t3code/pull/30853
@@ -470,6 +481,23 @@ Feature: Writing to an agent from a phone
     Then the message is shown as waiting to send
     And the message is delivered to "My MacBook" once the upload finishes
 
+  # Upstream #37682: the draft and the waiting message each uploaded the same attachment.
+  # Upstream #37681: sending a message threw away the upload under way and started it again.
+  @backlog @mobile
+  Scenario: Sending a message carries on the upload already under way
+    Given the draft has a large video attached that is half uploaded
+    When the user sends the message
+    Then the upload goes on from half and the video is uploaded only once
+    And once a lost connection is back the message is tried again at once
+
+  # Upstream #37681: a sent video went black and the conversation shifted when its message was delivered.
+  @backlog @mobile @priority-low
+  Scenario: A sent video stays in view while its message is delivered
+    Given the message with the video "demo.mp4" is waiting to send and shows the video's picture
+    When the message is delivered
+    Then the picture of "demo.mp4" stays in view without turning black
+    And the messages around it do not move
+
   @backlog @mobile
   Scenario: A message delivered again does not upload its attachments again
     Given "bug.png" was uploaded to "My MacBook" for a message that was not delivered
@@ -551,10 +579,25 @@ Feature: Writing to an agent from a phone
     Then the picture is attached
     And the caption is not added to the draft
 
+  # Upstream #37143: pasting a GIF on iOS attached a still picture.
+  @backlog @mobile @priority-low
+  Scenario: A pasted GIF keeps its animation
+    Given the user copied an animated GIF on the phone
+    When the user pastes it into the composer
+    Then the attached picture is the same GIF, and it plays in the draft
+    And a still picture pasted with it is attached too, in the order they were copied
+
   @backlog @mobile
   Scenario: Long pasted text becomes an attachment
     When the user pastes a long log into the composer
     Then the log is attached as a text file instead of filling the composer
+
+  # Upstream #37301: on iOS only the first of several copied texts was measured, so a long paste filled the composer.
+  @backlog @mobile @priority-low
+  Scenario: Several copied texts pasted together are measured as one
+    Given the phone's clipboard holds two texts of 20,000 characters each
+    When the user pastes into the composer
+    Then both texts are attached as one text file instead of filling the composer
 
   # Upstream #24482: a paste from the Android keyboard's clipboard skipped the folding the paste menu does.
   @backlog @mobile @priority-low
@@ -877,6 +920,7 @@ Feature: Writing to an agent from a phone
     When the user opens the usage limits from the composer
     Then the user can close the usage limits without closing the keyboard first
 
+  # Upstream #37109: choosing /model on the phone put the text in the draft instead of opening the model picker.
   @backlog @mobile
   Scenario Outline: Choosing a built-in command changes the thread instead of sending
     Given the Build and Plan toggle setting is on
@@ -889,6 +933,19 @@ Feature: Writing to an agent from a phone
       | /plan    | the thread switches to planning          |
       | /default | the thread switches back to building     |
       | /model   | the user is asked to choose a model      |
+
+  # Upstream #37280: the suggestion for /model went away once the command was typed in full.
+  @backlog @mobile
+  Scenario Outline: The model command typed in full is still offered
+    When the user types "<typed>" on a line of its own in the phone's composer
+    Then the command to switch the model is offered
+    And choosing it asks the user for a model and removes "<typed>" from the draft
+
+    Examples:
+      | typed  |
+      | /mod   |
+      | /model |
+      | /Model |
 
   @backlog @mobile
   Scenario: A skill offered among the slash commands is named as a skill
@@ -1324,6 +1381,39 @@ Feature: Writing to an agent from a phone
     When the connection to "My MacBook" is lost and then returns
     Then the attachment uploads again without the user retrying it
 
+  # Upstream #38395: Send turned grey and only a screen reader was told why.
+  @backlog @mobile
+  Scenario Outline: The phone says which failed upload keeps a message from being sent
+    Given the draft has "a.png" and <failed> attached and the upload of <failed> failed
+    When the user looks at the <composer> composer
+    Then it says to retry or remove the failed attachment
+    And <failed> can be told apart from "a.png"
+    When the user retries the upload and it succeeds
+    Then the notice is gone and the message can be sent
+
+    Examples:
+      | failed       | composer |
+      | "b.png"      | open     |
+      | "b.png"      | resting  |
+      | "design.pdf" | open     |
+
+  # Upstream #38443: a document whose upload failed had no Retry on the phone, only a photo or video did.
+  @backlog @mobile @priority-high
+  Scenario: A document whose upload failed can be retried or removed from the draft
+    Given the document "spec.pdf" in the phone's draft failed to upload
+    Then the draft offers to retry "spec.pdf" and to remove it
+    When the user retries it and the upload succeeds
+    Then "spec.pdf" stays in the draft and the message can be sent
+    But removing it instead also takes its reference out of the draft's text
+
+  # Upstream #38553: retrying a failed document hid it until the upload was over.
+  @backlog @mobile
+  Scenario: A document being uploaded again shows its progress
+    Given the document "spec.pdf" in the phone's draft failed to upload
+    When the user retries "spec.pdf"
+    Then it stays in view and shows how far the upload has got
+    And the message can be sent once the upload is done
+
   @backlog @mobile
   Scenario: An environment that takes no image uploads is sent the images with the message
     Given "My MacBook" does not accept uploads ahead of sending
@@ -1555,6 +1645,16 @@ Feature: Writing to an agent from a phone
     Then the annotation is back with its screenshot
     And the references that were not removed are unchanged
 
+  # Upstream #37158: text cut from the composer on iOS could not be brought back with Undo.
+  @backlog @mobile
+  Scenario: Cutting text from the phone's composer can be undone
+    Given the draft reads "hello world" and references "README.md"
+    When the user selects "world" with the reference and cuts it
+    And the user undoes the cut
+    Then the draft holds "world" and the reference to "README.md" again
+    When the user redoes it
+    Then they are gone again and the clipboard still holds what was cut
+
   @backlog @mobile @priority-low
   Scenario: A screenshot stays while its annotation remains
     Given the draft carries a preview annotation with its screenshot
@@ -1760,6 +1860,14 @@ Feature: Writing to an agent from a phone
     Given a phone draft already includes duplicate attachments
     When sending fails
     Then the restored draft keeps all attachments including duplicates
+
+  # Upstream #37267: a sent picture opened as a grey box and changed size when it was delivered, moving the conversation.
+  @backlog @mobile @priority-low
+  Scenario: A sent picture keeps its look and size while it is delivered
+    Given the draft on the phone holds a photo
+    When the user sends the message
+    Then the message shows the photo at its final size at once
+    And nothing in the conversation moves when the MC has taken the message
 
   # Upstream #29143: drop duplicate attachments, as on web.
   @backlog @mobile @priority-high

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/28635
 #   https://github.com/pingdotgg/t3code/pull/28322
 #   https://github.com/pingdotgg/t3code/pull/17677
 #   https://github.com/pingdotgg/t3code/pull/15107
@@ -168,6 +169,15 @@ Feature: Pairing a phone with environments
     When the user enters a pairing link that carries a token
     And the user adds the environment
     Then the environment is added to the phone
+
+  # Upstream #28635: a pairing link pasted into the address left the code empty, or kept an older code that was then sent.
+  @mobile @backlog
+  Scenario: A pairing link pasted as the address fills in the address and the code
+    Given the pairing form already holds an older pairing code
+    When the user pastes a whole pairing link into the address
+    Then the address is the link's own address without its token
+    And the code is the link's token, not the older code
+    But typing or clearing an address by hand leaves the code as it is
 
   # Likely already implemented: apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
   @backlog @mobile @priority-high

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39207
 #   https://github.com/pingdotgg/t3code/pull/25833
 #   https://github.com/pingdotgg/t3code/pull/21200
 #   https://github.com/pingdotgg/t3code/pull/28223
@@ -445,6 +446,20 @@ Feature: Windows, zoom and quitting
       Given the preview is zoomed to 125 percent
       When the user zooms the app in
       Then the preview is still at 125 percent
+
+    # Upstream #39207: the zoom keys did nothing from the panes beside the conversation.
+    @backlog @desktop
+    Scenario Outline: The zoom keys act on what the keyboard is in
+      Given the keyboard is in <place>
+      When the user presses mod+=
+      Then <what> is larger
+
+      Examples:
+        | place                          | what          |
+        | the right panel's pull request | the whole app |
+        | the right panel's diff         | the whole app |
+        | the right panel's files        | the whole app |
+        | the right panel's browser tab  | the web page  |
 
     @desktop @backlog-desktop
     Scenario: Context menus follow the zoomed app

@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32746
+#   https://github.com/pingdotgg/t3code/pull/37470
+#   https://github.com/pingdotgg/t3code/pull/37417
+#   https://github.com/pingdotgg/t3code/pull/37416
 #   https://github.com/pingdotgg/t3code/pull/20748
 #   https://github.com/pingdotgg/t3code/pull/28389
 #   https://github.com/pingdotgg/t3code/pull/2829
@@ -170,12 +174,24 @@ Feature: How the engine accepts commands
       | removing a thread's attached files   |
       | generating a thread title            |
 
+  # Upstream #37470: one busy coordinator held up other subagents' questions, branch updates and pull request links.
+  # Upstream #37417: one busy thread held up the queued runs of other threads.
+  # Upstream #37416: one thread's busy coordinator held up the wakes of every other thread.
   @mc
   Scenario: Side effects of one thread run in order while other threads proceed
     Given "t1" has two side effects waiting and thread "t2" has one
     When the first side effect of "t1" is slow
     Then the second side effect of "t1" waits for it
     And the side effect of "t2" runs without waiting
+
+  # Upstream #32746: a side effect that could not be read stayed marked as running and held back
+  # everything after it in its thread, with no error and across restarts.
+  @mc @backlog
+  Scenario: A side effect the MC cannot read does not hold up its thread
+    Given the first of two side effects waiting for "t1" is damaged and cannot be read
+    When the MC comes to it
+    Then it is recorded as failed, saying it could not be read
+    And the second side effect of "t1" runs
 
   @mc
   Scenario: Generating a title neither waits for nor delays a thread's provider work

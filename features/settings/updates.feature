@@ -1,4 +1,9 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39636
+#   https://github.com/pingdotgg/t3code/pull/32609
+#   https://github.com/pingdotgg/t3code/pull/39302
+#   https://github.com/pingdotgg/t3code/pull/37490
+#   https://github.com/pingdotgg/t3code/pull/37476
 #   https://github.com/pingdotgg/t3code/pull/35346
 #   https://github.com/pingdotgg/t3code/pull/24062
 #   https://github.com/pingdotgg/t3code/pull/36306
@@ -466,6 +471,15 @@ Feature: Updating the server, the desktop app and providers
       When the user restarts to install and confirms
       Then the app relaunches on "1.4.0" with the same windows
 
+    # Upstream #37476: the download fetched the release the last check had found, though a newer one was out.
+    @backlog @desktop
+    Scenario: Downloading an update fetches the newest release
+      Given the last check found "1.4.0" and "1.5.0" has been released since
+      When the user downloads the update
+      Then "1.5.0" is downloaded
+      But when the newest release cannot be looked up, "1.4.0" is downloaded
+      And a downloaded update is never replaced by an older release
+
     # Upstream #18095: quitting after a download lost the restart prompt, though the update was
     # still on disk.
     @backlog @desktop @priority-low
@@ -665,6 +679,7 @@ Feature: Updating the server, the desktop app and providers
       When the user chooses "Review"
       Then the machines are checked again and "studio" is offered the switch
 
+    # Upstream #37490: Update everything offered a Nightly build to a Stable desktop app.
     # Upstream #26288: a machine on the other track is pointed to the track switch instead of an update button.
     @backlog @desktop @priority-low
     Scenario: A machine on the other track points to the track switch instead of an update button
@@ -822,6 +837,16 @@ Feature: Updating the server, the desktop app and providers
       Given the update track is Stable
       When a check finds only a nightly release
       Then the app says it is up to date
+
+    # Upstream #39302: a Stable build left on the Nightly track by an unfinished switch throws away every
+    # release it finds, yet said it was up to date.
+    @backlog @desktop
+    Scenario: A build that is not on the chosen update track does not say it is up to date
+      Given the installed build is Stable and the saved update track is Nightly
+      When a check finds a nightly release this build will not install
+      Then the app says this build ignores the releases of the other track
+      And it points to the Update track setting to finish the switch
+      And it does not say it is up to date
 
     # Legacy: apps/desktop/src/updates/DesktopUpdates.ts (checkForUpdates, shouldBroadcastDownloadProgress)
     @desktop
@@ -1153,6 +1178,14 @@ Feature: Updating the server, the desktop app and providers
       When the user picks the Stable track
       Then the user is told the switch would move nothing
       And no switch is offered
+
+    # Upstream #32609: a Nightly app that its organization's policy no longer allows was told to reinstall by hand.
+    @backlog @desktop @priority-low
+    Scenario: A Nightly app its policy no longer allows switches to Stable in one step
+      Given this desktop app is a Nightly build and a managed policy rules out Nightly
+      When the user picks the Stable track
+      Then this app is among what the switch will move
+      And confirming installs the newest Stable release, without telling the user to reinstall it
     # Upstream #26244: a stalled desktop update download hung indefinitely at 0%, and download
     # failures showed a generic channel error instead of the underlying network reason.
     @backlog @desktop @priority-high
@@ -1451,6 +1484,13 @@ Feature: Updating the server, the desktop app and providers
       Given the sidebar says "Codex updated: v0.52.0"
       When three seconds pass
       Then the sidebar notice is gone
+
+    # Upstream #39636: a later update counted the one the user had already been told about.
+    @backlog @desktop @priority-low
+    Scenario: A provider update notice counts only updates the user was not told about
+      Given the sidebar said "Claude updated" and that notice has gone
+      When the user updates Codex to v1.2.0
+      Then the sidebar says "Codex updated: v1.2.0", not that two providers were updated
 
     @desktop
     Scenario: A failed provider update notice stays until it is dismissed

@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/33978
 #   https://github.com/pingdotgg/t3code/pull/26035
 #   https://github.com/pingdotgg/t3code/pull/14887
 #   https://github.com/pingdotgg/t3code/pull/17258
@@ -64,6 +65,13 @@ Feature: Organizing threads in the engine
     When a client pins "t1" with order key "a0"
     Then thread "t1" is pinned with order key "a0"
     And a thread-pinned event is recorded
+
+  # Upstream #33978: a thread an agent pinned was listed below every pin made in the app.
+  @backlog @mc
+  Scenario: A thread an agent pins is placed at the top of the pinned threads
+    Given "t2" is pinned with order key "a0"
+    When an agent pins "t1" with HAL-C2's tools
+    Then "t1" is listed above "t2" among the pinned threads
 
   @mc
   Scenario: Unpinning a thread forgets its pinned place

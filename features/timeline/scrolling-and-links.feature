@@ -1,4 +1,14 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39142
+#   https://github.com/pingdotgg/t3code/pull/39130
+#   https://github.com/pingdotgg/t3code/pull/38250
+#   https://github.com/pingdotgg/t3code/pull/38963
+#   https://github.com/pingdotgg/t3code/pull/37131
+#   https://github.com/pingdotgg/t3code/pull/37559
+#   https://github.com/pingdotgg/t3code/pull/30084
+#   https://github.com/pingdotgg/t3code/pull/37813
+#   https://github.com/pingdotgg/t3code/pull/37797
+#   https://github.com/pingdotgg/t3code/pull/29711
 #   https://github.com/pingdotgg/t3code/pull/27209
 #   https://github.com/pingdotgg/t3code/pull/33036
 #   https://github.com/pingdotgg/t3code/pull/32334
@@ -163,6 +173,16 @@ Feature: Moving through a thread and following links
     Then the other thread shows its latest output
     And the composer is not resting
 
+  # Upstream #37131: the earlier-messages row and the return to the end flashed while a thread was laid out.
+  # Upstream #37559: a long thread appeared partway up on the phone and jumped to its end a moment later.
+  @backlog @mobile
+  Scenario: A thread opened on the phone first appears already at its end
+    Given "Long thread" has hundreds of tall messages
+    When the user switches to "Long thread" on the phone
+    Then the first messages the user sees are the newest ones, and they do not move afterwards
+    And neither loading earlier messages nor returning to the end is offered while the thread is being laid out
+    And the thread is shown within a second even when laying it out takes longer
+
   # Upstream #24622: a tall reply that arrived while the user was away left the switched thread,
   # and "Scroll to end", hundreds of pixels short of the end.
   @shared @priority-high
@@ -205,6 +225,15 @@ Feature: Moving through a thread and following links
     Then the view shows the latest output
     And the view follows new output
 
+  # Upstream #38963: a thread that finished while the user was away slid through the new work when it opened.
+  @backlog @shared
+  Scenario: A thread that finished while the user was away opens at its end without sliding
+    Given the user left the thread "Cart totals" while its agent was working
+    And the agent wrote more and finished before the user came back
+    When the user opens "Cart totals"
+    Then the view is at the end of the finished work at once
+    And it does not scroll through the new work on the way there
+
   # Upstream #17348. Following a fast reply can leave the view a moment behind the end;
   # that lag is not the user scrolling away.
   @desktop @priority-high
@@ -238,6 +267,14 @@ Feature: Moving through a thread and following links
     Given the user sent a message and it is framed at the top of the view
     When the agent starts running tool calls
     Then the view moves to the end and follows the new output
+
+  # Upstream #37797: a follow-up in a short thread dropped the whole conversation down to the composer.
+  @mobile @backlog
+  Scenario: A follow-up in a conversation shorter than the screen leaves it where it is
+    Given a new thread on the phone whose first message and reply do not fill the screen
+    When the user sends a follow-up
+    Then the first message stays at the top of the screen
+    And the follow-up appears under the reply
 
   @shared @priority-high
   Scenario: A long thread opens as its newest turns
@@ -391,6 +428,14 @@ Feature: Moving through a thread and following links
     When the user chooses it
     Then the fourth turn is shown
 
+  # Upstream #38250: a turn that began with a quote or a file was previewed by the link behind it.
+  @desktop @backlog @priority-low
+  Scenario: The turn index previews a quote by its words and a file by its name
+    Given the fourth turn's message quotes "The cache misses on a cold start." and then references "README.md"
+    When the user points at the index of the fourth turn
+    Then the preview reads "The cache misses on a cold start." and "README.md" and shows no link address
+    And a screen reader hears the same words
+
   # Upstream #16191: the turn index lit turns far off screen from positions it had measured earlier.
   @desktop @backlog @priority-low
   Scenario: The turn index marks only the turns on screen
@@ -398,6 +443,14 @@ Feature: Moving through a thread and following links
     And the third and fourth turns are on screen
     Then the turn index marks the third and fourth turns and no other
     And moving to the next turn shows the fifth
+
+  # Upstream #30084: in the middle of a long reply the turn index marked no turn at all.
+  @desktop @backlog @priority-low
+  Scenario: The turn index keeps a turn marked while its long reply is read
+    Given the agent's reply in the third of ten turns is many screens long
+    When the user scrolls to the middle of that reply
+    Then the turn index marks the third turn
+    And the last turn stays marked down to the end of the thread
 
   # Upstream #26806: on a touch screen the turn index hid even when the conversation left it room.
   @desktop @mobile @backlog @priority-low
@@ -561,6 +614,22 @@ Feature: Moving through a thread and following links
       | open it in the editor  | "src/cart.ts" opens in the user's editor |
       | copy its full path     | the absolute path is on the clipboard    |
 
+  # Upstream #39130: a link that took long to find its file opened over what the user had opened since.
+  @backlog @desktop
+  Scenario: A slow file link does not replace a file the user opened after it
+    Given the user followed a file link in a reply and its file is still being looked for
+    When the user opens "picker-note.txt" from the file search
+    And the linked file is found
+    Then "picker-note.txt" is still the file in view
+
+  # Upstream #39142: a file found through two overlapping projects counted as two files.
+  @backlog @shared
+  Scenario: A file link finds a file that two overlapping projects both hold
+    Given the projects "reports" and "reports/docs" both hold the file "reports/docs/handoff.txt"
+    And a reply in a thread of "planning" links to "handoff.txt"
+    When the user follows the link
+    Then "reports/docs/handoff.txt" opens
+
   # Upstream #19201: a Windows path the agent wrote with forward slashes was copied that way,
   # which Windows file dialogs refuse.
   @backlog @shared @mobile @priority-low
@@ -644,6 +713,29 @@ Feature: Moving through a thread and following links
       | loading older history fails                    | "Could not load the cited response" is shown                        |
       | the reply is further back than 20 pages        | loading stops and the cited response is shown as unavailable        |
       | the user follows another link while it loads   | loading stops and the citation does not take the user back          |
+
+  # Upstream #37813: following a citation scrolled to the reply but left the focus behind, so a screen reader stayed where it was.
+  @desktop @backlog @priority-low
+  Scenario: Following a citation moves the keyboard focus to the cited reply
+    Given the draft replies to an earlier response that is out of sight
+    When the user follows the link to that response from the keyboard
+    Then the response is shown and has the keyboard focus, so a screen reader reads on from it
+    But a user who has started typing meanwhile keeps the focus where they type
+
+  # Upstream #29711: history loaded for an old search result put a newer answer above the question
+  # and the older answer when long reasoning lay between them.
+  @shared @backlog @priority-high
+  Scenario Outline: Opening <target> from long ago keeps the conversation in order
+    Given an old turn holds a question, an answer, more than 1 MB of reasoning and a second answer
+    And that turn is older than the loaded history
+    When the user opens <target> in that turn
+    Then the question, the first answer and the second answer show in that order
+    And the newer turns follow them
+
+    Examples:
+      | target          |
+      | a search result |
+      | a citation      |
 
   # Upstream #15703: a quote in a sent message opens to what it quoted and what the user said.
   @shared @backlog-desktop @backlog-mobile

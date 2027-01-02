@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39068
+#   https://github.com/pingdotgg/t3code/pull/37925
+#   https://github.com/pingdotgg/t3code/pull/37892
+#   https://github.com/pingdotgg/t3code/pull/37691
+#   https://github.com/pingdotgg/t3code/pull/38540
+#   https://github.com/pingdotgg/t3code/pull/38722
 #   https://github.com/pingdotgg/t3code/pull/36366
 #   https://github.com/pingdotgg/t3code/pull/30311
 #   https://github.com/pingdotgg/t3code/pull/29617
@@ -163,6 +169,13 @@ Feature: Adding projects
       Then the folders "Shared" and "shop" are offered
       And "notes.txt" is not listed
 
+    # Upstream #37691: a folder for new projects written without "~/" opened the picker on nothing.
+    @backlog @shared @priority-low
+    Scenario: A folder for new projects without a leading slash is taken from the home folder
+      Given the setting for where new projects start is "code/work"
+      When the user starts adding a local folder
+      Then the path offered is "~/code/work/" and the folders in it are listed
+
     # Upstream #31642: deleting the leading "/" or a drive letter stopped the text being a path,
     # the field was rebuilt and the caret jumped to the end.
     @backlog @shared @priority-low
@@ -263,6 +276,19 @@ Feature: Adding projects
         | "Coding-old" and "Coding-new"    | ~/Cod           | ~/Coding-             |
         | "Creations" and "Documents"      | ~/Zz            | ~/Zz                  |
 
+    # Upstream #37925: Tab stopped completing once the list also showed folders that only contain the typed letters.
+    @desktop @tui @backlog
+    Scenario Outline: Tab completes from the folders that begin with the typed name
+      Given "/home/sam/code" holds the folders <folders>
+      And the user is browsing for a local folder
+      When the user types "<typed>", which lists them all, and presses Tab
+      Then the path reads "<path>"
+
+      Examples:
+        | folders                             | typed       | path              |
+        | "halc2" and "my-halc2"              | ~/code/ha   | ~/code/halc2/     |
+        | "halc2", "halc2-old" and "my-halc2" | ~/code/ha   | ~/code/halc2      |
+
     # Upstream #28243: a highlighted folder is entered, not added.
     @desktop @tui @backlog-desktop
     Scenario: Tab enters the highlighted folder
@@ -278,6 +304,20 @@ Feature: Adding projects
       Given a folder holds a bare repository and its worktrees but has no checkout of its own
       When the user adds the containing folder as a project
       Then the folder is refused and an actual worktree can be added
+
+    # Upstream #39068: git through the share of a WSL distro is too slow to use; only the folder picker kept such folders out.
+    @backlog @mc @shared
+    Scenario Outline: A folder inside WSL is refused as a project of an MC on Windows
+      Given the MC runs on Windows
+      When the user <adds> "\\wsl.localhost\Ubuntu\home\sam\shop"
+      Then it is refused at once, saying the folder is inside WSL and belongs on the MC there
+      And a project that is already in such a folder keeps working
+
+      Examples:
+        | adds                                      |
+        | types the folder path of a new project    |
+        | adds a project from the command line with |
+        | moves an existing project to              |
 
     @tui
     Scenario: Adding a folder that is already a project opens it instead
@@ -556,6 +596,15 @@ Feature: Adding projects
       Given the desktop app shows an environment on another machine
       When the user drags a local folder over the window
       Then the drop is refused
+
+    # Upstream #38722: with the app's own server turned off, a dropped folder was refused although a
+    # server the user ran on the same computer was connected.
+    @backlog @desktop
+    Scenario: A dropped folder opens on this computer's MC when the app did not start it
+      Given the desktop app starts no MC of its own
+      And it is paired with an MC the user runs on the same computer
+      When the user drops the folder "/home/sam/shop" on the window
+      Then the folder is added as a project on that MC and a draft thread opens in it
 
     @desktop
     Scenario: Dropping a folder adds it as a project and starts a thread
@@ -1204,6 +1253,18 @@ Feature: Adding projects
         | "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo"   | HTTPS    | "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo" |
         | "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo" | SSH      | "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo"   |
 
+    # Upstream #37892: switching a Bitbucket address between SSH and HTTPS kept the other one's host.
+    @desktop @mc @backlog @priority-low
+    Scenario Outline: A Bitbucket address switched between SSH and HTTPS is one Bitbucket accepts
+      Given the checkout of "shop" on "laptop" has the remote <from>
+      When the user adds "shop" to "server" and chooses <protocol>
+      Then "server" clones from <to>
+
+      Examples:
+        | from                                   | protocol | to                                     |
+        | "git@ssh.bitbucket.org:acme/shop.git"  | HTTPS    | "https://bitbucket.org/acme/shop.git"  |
+        | "https://bitbucket.org/acme/shop.git"  | SSH      | "git@ssh.bitbucket.org:acme/shop.git"  |
+
     # Upstream #30798: an SSH address whose host is a bracketed IPv6 address turned into an
     # invalid HTTPS address, split at the first colon inside the brackets.
     @backlog-desktop @desktop @mc @priority-low
@@ -1372,3 +1433,17 @@ Feature: Adding projects
       Given the user starts a No project thread whose first message is "tìm kiếm skill" or contains "đ"/"Đ"
       When the MC derives the scratch folder name
       Then Latin diacritics are folded to ASCII (with "đ" mapped to "d") so the folder name reads "tim-kiem-skill"
+
+    # Upstream #38540: a project folder made from "Łódź sklep" was named "odz-sklep".
+    @backlog @mc @priority-low
+    Scenario Outline: A new project's folder keeps words with Latin letters that have no plain form
+      When the user creates a new project named "<name>"
+      Then its folder is named "<folder>"
+
+      Examples:
+        | name                        | folder                       |
+        | Łódź sklep                  | lodz-sklep                   |
+        | Smørrebrød                  | smorrebrod                   |
+        | Corriger le cœur du système | corriger-le-coeur-du-systeme |
+        | Þór                         | thor                         |
+        | İstanbul ışık               | istanbul-isik                |

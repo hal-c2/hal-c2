@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/32841
+#   https://github.com/pingdotgg/t3code/pull/39639
+#   https://github.com/pingdotgg/t3code/pull/37991
+#   https://github.com/pingdotgg/t3code/pull/38463
 #   https://github.com/pingdotgg/t3code/pull/27220
 #   https://github.com/pingdotgg/t3code/pull/36628
 #   https://github.com/pingdotgg/t3code/pull/36789
@@ -113,6 +117,21 @@ Feature: Scheduled tasks
       Then the task has run once
       And it has no next run
 
+    # Upstream #37991: finished one-time tasks piled up in the scheduled tasks list for good. The passing
+    # scenario above keeps the finished task in the list with no next run; this takes it out.
+    @mc @shared @backlog
+    Scenario Outline: A one-time task leaves the list once its turn has completed
+      Given a task "Release notes" that runs once on Friday at 15:00
+      When it runs and its turn <ending>
+      Then the task is <outcome>
+      And the thread it ran in is kept
+
+      Examples:
+        | ending                                                  | outcome                                 |
+        | completes                                               | no longer listed anywhere               |
+        | fails or is stopped                                     | still listed with what went wrong       |
+        | completes after the user gave the task a new date       | still listed with its new date          |
+
     # Upstream #28104: a one-time run missed while the MC was off runs when it is back, like intervals.
     @mc
     Scenario: A one-time run missed while the machine was off runs when the MC starts
@@ -150,6 +169,15 @@ Feature: Scheduled tasks
       Then the task has run once
       And it has no next run
 
+    # Upstream #38463: running a paused one-time task early deleted it and its scheduled time.
+    @backlog @mc @shared
+    Scenario: A paused one-time task run by hand before its time is kept
+      Given a paused task that runs once on Friday at 15:00
+      When the user runs it now on Thursday and the run finishes
+      Then the task is still listed, paused, with that run's result
+      When the user resumes it on Thursday
+      Then its next run is Friday at 15:00
+
     @mc
     Scenario Outline: A run goes to the task's thread or a new one
       Given a task <target>
@@ -174,6 +202,14 @@ Feature: Scheduled tasks
         | "New thread each run"                | each run started its own thread                                           |
         | "One thread"                         | both runs went into the thread its first run started, in one conversation |
         | "One thread, fresh session each run" | both runs went into that thread, the second starting a fresh session      |
+
+    # Upstream #39639: the editor showed the thread as cleared, but saving kept it.
+    @backlog @mc @shared
+    Scenario: A task whose thread the user cleared starts a new one at its next run
+      Given the task "Check Sentry" runs in the thread its first run started
+      When the user clears that thread, leaves the destination at one thread, and saves
+      Then the next run starts a new thread and later runs go into that one
+      But saving the task without clearing the thread keeps it, also when a first run bound it while the editor was open
 
     # Upstream #30326: a form opened before the first run cannot unbind the thread it made.
     @mc
@@ -444,6 +480,17 @@ Feature: Scheduled tasks
       Given the project "api" has the branches "main, release/2.0, feature/login"
       When the user starts a new task and types "rel" as its base branch
       Then the base branches offered are "release/2.0"
+
+    # Upstream #32841: a task made in Settings started from "main" even where the project had no such
+    # branch, so every run failed before the prompt began.
+    @backlog @shared @priority-high
+    Scenario: A new task starts from the project's own default branch
+      Given the project "api" has the default branch "master" and the project "web" has "develop"
+      When the user starts a new task that runs in a new worktree of "api"
+      Then its base branch is shown as "master"
+      When the user moves the task to "web"
+      Then its base branch is shown as "develop"
+      But a base branch the user picked stays as picked
 
     @shared @priority-low
     Scenario: The last weekday of a task cannot be turned off

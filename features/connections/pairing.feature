@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37466
+#   https://github.com/pingdotgg/t3code/pull/38813
 #   https://github.com/pingdotgg/t3code/pull/35690
 #   https://github.com/pingdotgg/t3code/pull/35069
 #   https://github.com/pingdotgg/t3code/pull/27817
@@ -86,6 +88,20 @@ Feature: Pairing a client with an environment
   Scenario: A pairing link names the address the operator gives it
     When an operator asks for a pairing link for "https://box.tailnet.ts.net"
     Then the printed link starts with that address
+
+  # Upstream #38813: a pairing link for a LAN address gave no hint that its token travels in the clear.
+  @mc @backlog
+  Scenario Outline: A pairing link that would travel unencrypted says so
+    When an operator asks the MC for a pairing link for "<address>"
+    Then the operator <warned> that anyone on the same network can read the token and control the machine
+    And the pairing link is printed all the same
+
+    Examples:
+      | address                  | warned        |
+      | http://10.0.0.2:3780     | is warned     |
+      | http://localhost:3780    | is not warned |
+      | http://[::1]:3780        | is not warned |
+      | https://box.example.com  | is not warned |
 
   # The single file's `pair` runs the same code as the Mix task, in the release with no Mix.
   @mc
@@ -289,6 +305,14 @@ Feature: Pairing a client with an environment
     When it asks the MC for a pairing link over Tailscale
     Then the client is told Tailscale could not be reached
     And no pairing link is listed
+
+  # Upstream #37466: when Tailscale refused the user, the pairing command only said to run Tailscale by hand.
+  @backlog @mc @priority-low
+  Scenario: Pairing over Tailscale says how to let the user publish the MC
+    Given Tailscale on the MC's Linux machine allows only root to change what it serves
+    When the user runs the pairing command over Tailscale
+    Then it says to run "sudo tailscale set --operator=$USER" once and then pair again
+    And no pairing link is printed
 
   # What a phone's own camera app opens when it reads the QR code of a pairing link
   # (`<address>/pair#token=…`). The token is in the fragment, which a browser keeps to

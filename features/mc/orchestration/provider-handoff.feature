@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/30188
+#   https://github.com/pingdotgg/t3code/pull/39281
+#   https://github.com/pingdotgg/t3code/pull/38847
+#   https://github.com/pingdotgg/t3code/pull/32598
+#   https://github.com/pingdotgg/t3code/pull/27517
+#   https://github.com/pingdotgg/t3code/pull/38241
+#   https://github.com/pingdotgg/t3code/pull/37941
 #   https://github.com/pingdotgg/t3code/pull/35258
 #   https://github.com/pingdotgg/t3code/pull/36839
 #   https://github.com/pingdotgg/t3code/pull/28581
@@ -366,11 +373,41 @@ Feature: Changing model and provider mid-thread
       | a 32,000 token context window  | 16,000 tokens                       |
       | an unknown context window      | 32,000 tokens of an assumed 128,000 |
 
+  # Upstream #32598: the room kept for the agent's work took the whole of a small context window, so
+  # a switch to a local model carried over no history.
+  @mc @backlog
+  Scenario Outline: A handoff to a small context window still carries history
+    Given the model "t1" is switched to has a <window> token context window
+    When the conversation is handed over with a new message
+    Then no more than <reserve> tokens are kept free for the agent's own work
+    And the newest history that fits the rest is handed over
+
+    Examples:
+      | window | reserve |
+      | 8,000  | 4,000   |
+      | 16,000 | 8,000   |
+
   @mc
   Scenario: Attachments on the new message take from the handoff budget
     Given the user switched "t1" to "claudeAgent"
     When the user sends a message with two images and one other file
     Then the handoff budget is smaller by 8,192 tokens for each image and a token for each 4 bytes of the file, at most 4,096
+
+  # Upstream #37941: a message stopped or refused before the provider took it reached the next turn as
+  # text only, so the agent said it saw no image.
+  # Upstream #38241: the same images were lost when the next turn had to begin a new Claude session.
+  @mc @backlog @priority-high
+  Scenario Outline: An image on a message the provider never took goes with the next one
+    Given the user sent "What is in this picture?" with an image to "t1" and the turn ended before the provider took it
+    And <session>
+    When the user sends "Answer in two sentences"
+    Then the provider receives the text of both messages and the image
+    And the image is not sent again once a turn has taken it
+
+    Examples:
+      | session                                                        |
+      | the provider's conversation can be resumed                     |
+      | the provider's conversation is lost and a new one is begun     |
 
   @mc
   Scenario: Handoffs waiting together share one budget
@@ -396,12 +433,51 @@ Feature: Changing model and provider mid-thread
     Then the missed request reaches the provider once, in its place in the whole-thread summary
     And the thread's first message is still in the history it receives
 
+  # Upstream #39281: the summary given to a run that then failed was sent again with every later fresh
+  # conversation, beside newer summaries of the same history.
+  @backlog @mc
+  Scenario Outline: A summary the provider already received is not sent again after its run <ended>
+    Given the summary of "t1" reached the provider in a run that then <ended>
+    And later runs of "t1" each start on a new provider conversation
+    When the next message of "t1" is sent
+    Then the provider receives one summary of the thread, covering its latest turns
+    But history brought from another thread, and a summary that may not have arrived, are still sent
+
+    Examples:
+      | ended           |
+      | failed          |
+      | was interrupted |
+      | was cancelled   |
+
   @mc @priority-high
   Scenario: History that may not have reached the provider is sent again on a new conversation
     Given the MC could not confirm that the handed-over history of "t1" reached "claudeAgent"
     When the user sends the next message to "t1"
     Then the turn starts on a new provider conversation
     And the provider receives a summary of the whole thread before the message
+
+  # Upstream #27517: a provider asked for a fresh conversation can hand back the one it had. The run then
+  # failed with advice to shorten the request, or went on without the thread's history.
+  @backlog @mc
+  Scenario Outline: A provider that returns its old conversation when asked for a new one fails the run
+    Given "t1" needs a new provider conversation because <reason>
+    When the provider answers the request for a new conversation with the one it already had
+    Then the run fails saying the provider returned its existing session, so the context could not be moved
+    And the run is not retried on that conversation
+    And no handoff is recorded on "t1" for it
+
+    Examples:
+      | reason                                          |
+      | the old one could not be resumed                |
+      | the old one has no room for the incoming history |
+
+  # Upstream #27517: a run that stopped while its replacement conversation opened still got a handoff.
+  @backlog @mc
+  Scenario: A run stopped while its new provider conversation opens records no handoff
+    Given the run of "t1" is opening a new provider conversation to replace one it could not resume
+    When the run ends before that conversation is open
+    Then "t1" shows no context handoff for that run
+    And the next message continues on the original provider conversation
 
   # A goal lives in the conversation it was set in, and a new one holds none: shown as
   # still active, the new conversation's first answer would read as meeting it.
@@ -437,6 +513,15 @@ Feature: Changing model and provider mid-thread
     Then the conversation is not handed over with that message
     And the run says the agent has nothing to compact until the conversation goes over
     And it is handed over with the next ordinary message
+
+  # Upstream #38847: Resume after a switch sent the history with an empty message, and the new agent
+  # asked what was wanted instead of going on.
+  @mc @backlog @priority-high
+  Scenario: Resuming a stopped thread on another agent tells it to continue
+    Given the user stopped a turn of "t1" and then switched "t1" to "claudeAgent"
+    When the user resumes "t1" without writing anything
+    Then the provider receives the conversation and is asked to continue where it left off
+    And the thread shows that it was resumed, not a message from the user
 
   # #1342: a slash command that starts work, such as `/goal` or a skill, needs the
   # thread to work from. Claude runs a command only from the last block of a message,
@@ -706,6 +791,19 @@ Feature: Changing model and provider mid-thread
     When the user sends the next message
     Then the thread marks "Context handoff" above it
     And the agent continues from a summary of the thread
+
+  # Upstream #30188: the summary for a fresh conversation held turns that were rolled back and left out what a fork inherited.
+  @mc @backlog
+  Scenario Outline: The summary for a conversation that cannot be resumed is what the thread shows
+    Given <thread>
+    And the provider's conversation of the thread can no longer be resumed
+    When the user sends the next message
+    Then the summary the agent continues from <holds>
+
+    Examples:
+      | thread                                                   | holds                                       |
+      | the last turn of the thread was rolled back              | leaves that turn out                        |
+      | the thread is a fork with one turn of its own            | holds the inherited turns before its own    |
   # Upstream #34847: a trimmed context handoff told the next provider to read from the start of the
   # thread instead of naming the specific omitted items.
   @backlog @mc @priority-low

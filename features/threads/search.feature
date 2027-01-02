@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31545
+#   https://github.com/pingdotgg/t3code/pull/38155
+#   https://github.com/pingdotgg/t3code/pull/37204
+#   https://github.com/pingdotgg/t3code/pull/39295
 #   https://github.com/pingdotgg/t3code/pull/27109
 #   https://github.com/pingdotgg/t3code/pull/24637
 #   https://github.com/pingdotgg/t3code/pull/31593
@@ -168,6 +172,15 @@ Feature: Searching threads
     Then the list says "Searching thread messages…" while the messages are searched
     And then says "No threads found"
 
+  # Upstream #38155: a search the server could not answer said nothing matched.
+  @backlog @desktop @mobile
+  Scenario: A thread search that fails says so instead of finding nothing
+    Given no connected environment can answer a search of its messages
+    When the user searches threads for "headlamp"
+    Then the list says the messages could not be searched
+    And does not say that no threads were found
+    And changing the search tries again
+
   @desktop @mobile @backlog-mobile
   Scenario: Searching spans every connected environment
     Given the environment "work" has the thread "Dark mode for admin"
@@ -235,6 +248,15 @@ Feature: Searching threads
     When the user goes to the previous match
     Then the find bar shows "5/5"
 
+  # Upstream #37204: a screen reader read out every recount of the matches while a reply was being written.
+  @backlog @desktop @priority-low
+  Scenario: A screen reader hears the match count only when the user searches or steps
+    Given a screen reader is running and the user searched the open thread for "the"
+    When the agent writes a reply that adds more matches
+    Then the new count is shown but not read out
+    When the user goes to the next match or searches for another word
+    Then the match and the count are read out
+
   # Upstream #10439: find messages and plans in the current thread
   @desktop
   Scenario: A match in earlier, unloaded history is revealed in the thread
@@ -294,6 +316,13 @@ Feature: Searching threads
     When the user finds "deploy now"
     Then the message counts as one match
 
+  # Upstream #39295: a match in a wide table was selected but stayed clipped beyond the table's edge.
+  @backlog @desktop @mobile
+  Scenario: Finding a word in a wide table scrolls the table to it
+    Given a message has a table wider than the thread with "quartz" in its last column
+    When the user finds "quartz"
+    Then the table scrolls sideways until the selected match is in view
+
   # Upstream #10439: find messages and plans in the current thread
   @backlog @desktop @priority-low
   Scenario: The colours of find matches come from the theme
@@ -328,6 +357,14 @@ Feature: Searching threads
     Given the user searched for a thread
     When the user starts dragging a match as context
     Then the thread being dragged is identified even within the results
+
+  # Upstream #31545: a thread found by searching offered none of its actions.
+  @backlog @desktop
+  Scenario: A search result offers the thread's own menu
+    Given the user searched for a settled thread whose part of the thread list is folded away
+    When the user opens the menu of the result
+    Then it offers the actions of that thread's row in the list
+    And choosing one acts on the thread that was found
 
   # Upstream #31593: file mentions of __init__.py keep their name as the label.
   @mc @shared @backlog-desktop @backlog-mobile

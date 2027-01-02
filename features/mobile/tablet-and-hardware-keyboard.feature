@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38176
 #   https://github.com/pingdotgg/t3code/pull/29496
 #   https://github.com/pingdotgg/t3code/pull/26923
 #   https://github.com/pingdotgg/t3code/pull/27894
@@ -835,3 +836,10 @@ Feature: Tablet layout and hardware keyboards
     Given the user is viewing a parent thread in a narrow iPad split view
     When the user opens a sub-agent thread from that parent thread
     Then the header shows a Back button and edge-swipe returns to the parent thread
+
+  # Upstream #38176: the last section of the Git panel stayed under Android's navigation bar.
+  @backlog @mobile
+  Scenario: The end of a side panel clears Android's navigation bar
+    Given an Android tablet shows its navigation bar
+    When the user scrolls the git panel beside the thread to its end
+    Then the whole worktree path can be read above the navigation bar

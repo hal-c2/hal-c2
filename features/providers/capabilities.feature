@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38227
 #   https://github.com/pingdotgg/t3code/pull/28633
 #   https://github.com/pingdotgg/t3code/pull/23174
 #   https://github.com/pingdotgg/t3code/pull/18309
@@ -137,11 +138,13 @@ Feature: Provider capabilities
       | Cursor      |
       | Antigravity |
 
+  # Upstream #38227: an Antigravity thread can be edited from an earlier message; it used to refuse.
   @backlog @priority-low
-  Scenario: Antigravity refuses a rewind of the conversation
+  Scenario: Rewinding an Antigravity thread hands the kept turns to a new conversation
     Given an Antigravity thread with three turns
-    When the user rewinds to the first turn
-    Then the files are restored and the user is told the conversation cannot be rewound
+    When the user rewinds to the first turn and sends a message
+    Then the two later turns are gone from the thread
+    And Antigravity answers in a new conversation that was given the first turn and HAL-C2's instructions
 
   Scenario Outline: Proposed plans are shown for providers that make them
     Given a <provider> thread in plan mode

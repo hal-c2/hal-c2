@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39378
 #   https://github.com/pingdotgg/t3code/pull/19712 (covered: Cursor's automatic review in auto)
 #   https://github.com/pingdotgg/t3code/pull/19635
 #   https://github.com/pingdotgg/t3code/pull/23698
@@ -92,6 +93,21 @@ Feature: Permission modes
       | auto              | default       |
       | auto-accept edits | auto_edit     |
       | full access       | yolo          |
+
+  # Upstream #39378: Antigravity has an Auto mode of its own, which is offered to some accounts
+  # only.
+  # The passing scenarios beside this one say auto is always Antigravity's default mode.
+  @backlog @plugin-antigravity
+  Scenario Outline: Auto runs Antigravity's own Auto mode where the account has it
+    Given an Antigravity thread in auto
+    And Antigravity <offers> an Auto mode of its own for the account
+    When the user sends a message
+    Then Antigravity runs in its <approval mode> mode
+
+    Examples:
+      | offers         | approval mode |
+      | offers         | auto          |
+      | does not offer | default       |
 
   @plugin-claude
   Scenario: Claude still asks before a command in auto-accept edits
@@ -236,6 +252,22 @@ Feature: Permission modes
     Given an Antigravity thread in full access
     When Antigravity sends its own approval request
     Then the user is asked to approve it
+
+  # Upstream #39378: what Antigravity still asks in its Auto mode is the user's to answer.
+  @backlog @plugin-antigravity
+  Scenario: A request Antigravity makes in its own Auto mode comes to the user
+    Given an Antigravity thread in auto, running in Antigravity's own Auto mode
+    When Antigravity asks to run a command it will not approve by itself
+    Then the user is asked to approve it
+    And it is not approved for them
+
+  # Upstream #39378: a mode picked among the model's options could run a supervised thread without
+  # asking.
+  @backlog @plugin-antigravity @priority-high
+  Scenario: An Antigravity mode chosen with the model cannot loosen the thread's mode
+    Given an Antigravity thread in supervised
+    When the model's options are set to Antigravity's "yolo" mode and the user sends a message
+    Then Antigravity runs in a mode that still asks before it runs a command
 
   Scenario: Pi does not offer auto
     Given a Pi thread

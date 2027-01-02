@@ -1,4 +1,11 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37927
+#   https://github.com/pingdotgg/t3code/pull/37138
+#   https://github.com/pingdotgg/t3code/pull/33138
+#   https://github.com/pingdotgg/t3code/pull/38585
+#   https://github.com/pingdotgg/t3code/pull/38337
+#   https://github.com/pingdotgg/t3code/pull/39285
+#   https://github.com/pingdotgg/t3code/pull/37451
 #   https://github.com/pingdotgg/t3code/pull/36588
 #   https://github.com/pingdotgg/t3code/pull/36273
 #   https://github.com/pingdotgg/t3code/pull/24578
@@ -179,12 +186,39 @@ Feature: Searching project files
       When a client searches files in "shop" for "foo{bar}.ts"
       Then the matches include "src/foo{bar}.ts"
 
+    # Upstream #38585: every finished turn rescanned a project's file index and kept it in memory, though nobody searched any more.
+    @backlog @mc @priority-low
+    Scenario: A file index nobody searches is let go while turns keep finishing
+      Given a client searched the files of "shop" once, 20 minutes ago
+      When a turn in "shop" finishes
+      Then the MC releases the file index of "shop" instead of scanning the project again
+      And the next search of "shop" builds the index anew
+      But an index searched within the last 15 minutes is brought up to date after the turn
+
     # Upstream #35673: workspace search only honored .gitignore, exposing untracked files ignored via .git/info/exclude or global excludes and letting them crowd out visible pages.
     @mc
     Scenario: Workspace file listing and search honor local and global git ignore rules
       Given a repository ignores untracked files through ".git/info/exclude", "core.excludesFile", or the global git ignore file
       When a client lists files, searches filenames, or searches file contents
       Then those ignored untracked files are excluded and do not crowd out visible results when paging
+
+    # Upstream #37927: an ignore rule's "?" hid names with a letter outside ASCII that git keeps.
+    @mc @backlog @priority-low
+    Scenario: An ignore rule's question mark hides only what git hides
+      Given the project's ignore rules hold "?.txt"
+      And the project has the links "a.txt" and "ø.txt"
+      When a client searches filenames for ".txt"
+      Then "ø.txt" is found, as git does not ignore it
+      And "a.txt" is not
+
+    # Upstream #38337: a file git ignores stayed hidden from search even where a .ignore file brought it back.
+    @backlog @mc
+    Scenario: Search finds a file git ignores that a .ignore file includes again
+      Given ".gitignore" in "shop" ignores "notes/" and its ".ignore" includes the Markdown files under "notes/" again
+      And "notes/daily" holds "standup.md" and "standup.txt"
+      When a client searches the names and then the contents of the files in "shop" for "standup"
+      Then "notes/daily/standup.md" is found
+      And "notes/daily/standup.txt" is not
 
     # Whoever opens an ignored folder as a project wants its files: a folder of a home
     # folder kept in git with "*" in its .gitignore, say.
@@ -281,6 +315,31 @@ Feature: Searching project files
       Then the search answers from the index "shop" had before the rescan
       And the rescan's results are used once it finishes
 
+    # Upstream #33138: a first index that took over 15 seconds was thrown away and begun again, so content search never worked.
+    @backlog @mc @shared
+    Scenario: Content search works once a slow first index has finished
+      Given the folder of "shop" is no Git checkout and its first index takes 50 seconds
+      When the user searches the contents of "shop" for "total" while it is being built
+      Then the user is told the index is not ready, not that nothing was found
+      And the same index is carried through to its end, also when a file is saved meanwhile
+      When the index has finished
+      Then the search for "total" shows its matches without the user typing it again
+
+    # Upstream #37138: a fresh clone on Windows could not be searched for minutes while a virus scanner slowed its first index.
+    @backlog @mc
+    Scenario: A Git project can be searched while its first index is being built
+      Given "shop" is a fresh Git clone whose first index is still being built
+      When a client searches the contents of "shop" for "total"
+      Then the matches are returned before the index is ready, those in files not yet added to Git among them
+      And files that an ".ignore" file of the project leaves out are not among them
+
+    # Upstream #37451: the first file search after a folder of 200,000 files arrived froze the server for seconds.
+    @backlog @mc @priority-low
+    Scenario: A huge folder moved into a project does not hold up the MC while it is indexed
+      Given no client has searched the files of "shop" since the MC started
+      When a folder of 200,000 files is moved into "shop" and a client searches its files at once
+      Then the MC keeps answering other clients within a second while the folder is indexed
+
     # Legacy: apps/server/src/workspace/WorkspaceSearchIndex.ts (CONTENT_SEARCH_MAX_MATCHES_PER_FILE)
     @mc @priority-low
     Scenario: One file with a very large number of matches does not fill the whole result
@@ -304,6 +363,16 @@ Feature: Searching project files
         | (total)             | (total) | is returned   |
         | écran total écrans  | écran | is returned     |
         | écrans only         | écran | is not returned |
+
+    # Upstream #39285: the search ran out of time on hits inside other words, such as "import", and
+    # listed few or none of the files that hold the word itself.
+    @backlog @mc
+    Scenario: A whole-word search finds every file though most hits are inside other words
+      Given 200 files in "shop" contain "import" and "export" thousands of times
+      And four of them also contain "port" as a word of its own
+      When a client searches the contents of "shop" for "port" matching whole words
+      Then all four files are returned
+      And the result is not marked as cut short
 
     # Legacy: apps/server/src/workspace/WorkspaceSearchIndex.ts (mapContentMatchRanges: byte offsets to characters)
     @mc @priority-low

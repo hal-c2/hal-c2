@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/commit/f2aa99694b9e65b146dedeb4660f5ff00adce6c5
+#   https://github.com/pingdotgg/t3code/pull/37299
+#   https://github.com/pingdotgg/t3code/pull/37149
 #   https://github.com/pingdotgg/t3code/pull/32115
 #   https://github.com/pingdotgg/t3code/pull/27716
 #   https://github.com/pingdotgg/t3code/pull/36821
@@ -192,6 +195,14 @@ Feature: Scheduled tasks
     Given task "a" runs when its webhook URL receives a request
     When an agent runs task "a" now
     Then the agent is told "Webhook tasks run when their URL receives a request."
+
+  # Upstream #37149: run_scheduled_task_now answered with no thread and no reason when the run started and then failed.
+  @backlog @mc
+  Scenario: An agent whose scheduled run started and then failed is told why
+    Given task "a" cannot start its thread because its project is gone
+    When an agent runs task "a" now
+    Then the answer says the run failed, with the same reason the task's settings show
+    And a run that succeeded is answered without a reason
 
   # Upstream #29620: Run now replaced the reason a run was refused with "Could not run schedule task."
   @mc @desktop @mobile @backlog-desktop @backlog-mobile
@@ -469,6 +480,14 @@ Feature: Scheduled tasks
       | origin has "main" and a stale local "master" exists              | "origin/main"      |
       | no remote or local branch is named "main" or "master"            | "main"             |
 
+  # Upstream #37299: schedule_task refused a project that takes its default model from the environment.
+  @backlog @mc
+  Scenario: A task scheduled from outside any thread uses the model the project falls back to
+    Given "demo" has no default model of its own and the environment's default is "Opus" at effort High
+    When a caller that has no thread schedules an unbound task in "demo" without naming a model
+    Then the task is saved with "Opus" at effort High
+    And a default model of "demo" itself is used instead when it has one
+
   # Upstream #22070: tasks bound to a deleted thread were left behind with their webhook deliveries.
   @mc
   Scenario: Deleting a thread deletes the tasks bound to it
@@ -523,6 +542,15 @@ Feature: Scheduled tasks
     When those due intervals elapse
     Then at most one occurrence of that task sits queued in the thread while its next scheduled run time keeps advancing
     And manual "Run now" triggers, webhooks and fresh-thread scheduled tasks are unaffected
+
+  # Upstream f2aa99694b9e65b146dedeb4660f5ff00adce6c5: a task skipped every run without saying that an earlier one was held.
+  @backlog @mc @shared
+  Scenario: A recurring task whose earlier run is held says what to do
+    Given a recurring scheduled task's last run waits in its thread's held queue
+    When the task's next run is due
+    Then the task shows as failed, saying an earlier run is held in the thread's queue
+    And it says to resume or remove that run
+    And the task's next run time still moves on
 
   # HAL-C2 #2790: a task's log (scheduledTasks.listWebhookDeliveries) held only webhook
   # requests and timed runs it skipped, so a client showing it could not show what ran.

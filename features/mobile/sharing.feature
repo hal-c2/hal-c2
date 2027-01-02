@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38850
 #   https://github.com/pingdotgg/t3code/pull/28535
 #   https://github.com/pingdotgg/t3code/pull/32266
 #   https://github.com/pingdotgg/t3code/pull/29598
@@ -53,6 +54,14 @@ Feature: Sharing into and out of the phone app
     Then the user is asked which project should receive the 2 images
     When the user chooses "docs"
     Then the new task in "docs" has the 2 images attached
+
+  # Upstream #38850: a share asked for the project every time, though New thread did not.
+  @backlog @mobile
+  Scenario: Sharing into the app starts in the project used last
+    Given "Use last project" is on and the user last started a thread in "docs"
+    When the user shares a photo to HAL-C2
+    Then the new task opens in "docs" with the photo attached, without asking for a project
+    But the user is asked for the project when the setting is off or "docs" is archived or gone
 
   @backlog @mobile
   Scenario: Backing out of the project choice releases the shared content

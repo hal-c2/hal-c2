@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39171
+#   https://github.com/pingdotgg/t3code/pull/33568
+#   https://github.com/pingdotgg/t3code/pull/39562
+#   https://github.com/pingdotgg/t3code/pull/38444
 #   https://github.com/pingdotgg/t3code/pull/34207
 #   https://github.com/pingdotgg/t3code/pull/35682
 #   https://github.com/pingdotgg/t3code/pull/29629
@@ -94,11 +98,34 @@ Feature: Reviewing changes on a phone
     When the user reviews that line
     Then only the changed number is highlighted
 
+  # Upstream #33568: with word wrap off the highlight could sit beside the characters that changed.
+  @backlog @mobile @priority-low
+  Scenario Outline: A changed word is highlighted where it is drawn
+    Given a line that starts with <start> changed its version from "27.3" to "28.0"
+    And word wrap is off
+    When the user reviews that line on the phone
+    Then the highlight covers "28.0" and none of the text before it
+
+    Examples:
+      | start                                       |
+      | Chinese characters                          |
+      | an emoji                                    |
+      | letters in a font whose widths differ       |
+
   @backlog @mobile
   Scenario: Code in a diff is coloured by the file's language
     Given the diff of "src/cart.ts" is open
     Then the lines of "src/cart.ts" are coloured as TypeScript
     And a multi-line comment or string keeps its colour across the lines it spans
+
+  # Upstream #38444: a file of a pull request stayed plain for seconds while both whole versions of it were fetched.
+  @backlog @mobile
+  Scenario: A pull request's file is coloured as soon as its changes are shown
+    Given the whole contents of "src/cart.ts" in pull request 42 have not arrived yet
+    When the user opens the diff of "src/cart.ts" on the phone
+    Then its rows are coloured as TypeScript from the first moment they show
+    And the colours are corrected once the whole file has arrived
+    But if the whole file cannot be had, the rows keep their colours
 
   @backlog @mobile @priority-low
   Scenario: A very long line in a diff stays plain while the lines after it are still coloured
@@ -514,6 +541,14 @@ Feature: Reviewing changes on a phone
     When the diff is read again and no longer contains "src/price.ts"
     Then no file is selected in the changed files list
 
+  # Upstream #39171: every open diff of the pull request jumped to the picked file and lost its selected line.
+  @backlog @mobile @priority-low
+  Scenario: Picking a changed file leaves an earlier diff of the same pull request alone
+    Given the user selected a line in a pull request's first file and opened a discussion from it
+    And the user opened the file's diff again from that discussion
+    When the user picks the second file from the list of changed files and then goes back twice
+    Then the earlier diff still shows the first file with the line selected
+
   @backlog @mobile @priority-low
   Scenario: Wide diffs scroll sideways without breaking the back swipe
     Given the user is reviewing a file with very long lines scrolled to their start
@@ -639,6 +674,15 @@ Feature: Reviewing changes on a phone
     When the user creates a worktree on the branch "fix-cart-total" from "main"
     Then the thread works in the new worktree on "fix-cart-total"
     And the git sheet shows the new worktree's folder
+
+  # Upstream #39562: the phone went back a screen when a worktree was ready after its sheet was
+  # closed.
+  @backlog @mobile
+  Scenario: A branch change that finishes after its sheet is closed leaves the user where they are
+    Given the user asked for a new worktree from the phone and closed the sheet while it is made
+    When the worktree is ready
+    Then the thread stays open and works in the new worktree
+    And a sheet the user opened since stays open
 
   @backlog @mobile
   Scenario Outline: A git change of the checkout that the environment refuses says so and changes nothing

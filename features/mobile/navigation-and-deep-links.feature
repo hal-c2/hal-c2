@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/31260
+#   https://github.com/pingdotgg/t3code/pull/32821
+#   https://github.com/pingdotgg/t3code/pull/37091
 #   https://github.com/pingdotgg/t3code/pull/27653
 #   https://github.com/pingdotgg/t3code/pull/36262
 #   https://github.com/pingdotgg/t3code/pull/34990
@@ -122,6 +125,20 @@ Feature: Navigating the phone app and opening links into it
     Given the app started again on "Fix checkout"
     When the user opens Settings and goes back to Chats
     Then "Fix checkout" is shown, with no empty page and no second transition
+
+  # Upstream #31260: on an iPad a thread an agent started was not reopened after a restart; a new task's draft was.
+  @backlog @mobile
+  Scenario Outline: A tablet started afresh reopens the thread the user left, whoever started it
+    Given the user last had open a thread that was started <by> on a tablet with the thread list beside it
+    When the app is closed and started again
+    Then that thread is open
+    And no new task's draft is shown
+
+    Examples:
+      | by                      |
+      | in the app              |
+      | by an agent             |
+      | from the command line   |
 
   # Upstream #24750: returning to Chats after leaving a new task's draft opened the last thread
   # instead of the draft.
@@ -498,3 +515,17 @@ Feature: Navigating the phone app and opening links into it
     When a notification tap or deep link opens a thread
     Then the iOS tab bar is hidden while the thread is open so it does not cover the composer
     And navigating back returns to the Usage tab with the tab bar visible again
+
+  # Upstream #37091: the last rows of the thread list ended under the sidebar's own tab bar and could not be tapped.
+  # Upstream #32821: on Android the last paragraph of two settings pages stayed behind the floating tabs.
+  @backlog @mobile @priority-low
+  Scenario Outline: The end of <page> can be scrolled clear of the tab bar
+    Given the tab bar floats over the page's content
+    When the user scrolls <page> to its end
+    Then the last line is above the tab bar and what it offers can be tapped
+
+    Examples:
+      | page                     |
+      | the thread list          |
+      | the diagnostics page     |
+      | the client storage page  |

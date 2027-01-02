@@ -1,4 +1,7 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39579
+#   https://github.com/pingdotgg/t3code/pull/38442
+#   https://github.com/pingdotgg/t3code/pull/35937
 #   https://github.com/pingdotgg/t3code/pull/31754
 #   https://github.com/pingdotgg/t3code/pull/27115
 #   https://github.com/pingdotgg/t3code/pull/23340
@@ -655,6 +658,14 @@ Feature: Connections settings
       When the user closes the dialog and opens it again
       Then the label is empty and the permissions are back to the standard set
 
+    # Upstream #39579: a link made from the closed dialog closed the one opened after it.
+    @backlog @desktop @priority-low
+    Scenario: A pairing link that arrives late leaves a reopened dialog open
+      Given the user asked for a pairing link and closed the dialog before it was made
+      When the user opens the dialog again and the first link arrives
+      Then the link is listed
+      And the dialog stays open with what the user typed in it
+
     @backlog @desktop
     Scenario: A pairing link says when it expires and what it grants
       Given a pairing link that expires in 4 minutes with 3 permissions
@@ -670,6 +681,7 @@ Feature: Connections settings
       When the user opens the authorized clients
       Then the link is not listed
 
+    # Upstream #38442: the desktop offered a link and QR code of its own internal address, which no other device can open.
     @backlog @desktop
     Scenario: A pairing link with no address to share offers its code
       Given this machine has no address another device can reach
@@ -1541,6 +1553,16 @@ Feature: Connections settings
       Given 1Password is locked when the MC starts
       Then the MC starts without waiting on it
       And the instances with references show as unavailable with "Reading secrets…" until the read finishes
+
+    # Upstream #35937: when the combined 1Password read failed slowly, each reference was then read
+    # with a fresh 45 seconds of its own, so two references could take two minutes.
+    @mc @backlog @priority-low
+    Scenario: A whole secret read from 1Password ends within 45 seconds
+      Given two provider variables point at references in one 1Password account
+      And 1Password fails the combined read after 40 seconds
+      When the MC falls back to reading the references one by one
+      Then the whole read ends 45 seconds after it began
+      And a value read before then is used, and the rest count as unreadable
 
     # Upstream #31403: a reference saved by hand without "sensitive" showed a blank value, and
     # saving that row could clear it.

@@ -1,4 +1,17 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39150
+#   https://github.com/pingdotgg/t3code/pull/39109
+#   https://github.com/pingdotgg/t3code/pull/39012
+#   https://github.com/pingdotgg/t3code/pull/37900
+#   https://github.com/pingdotgg/t3code/pull/37750
+#   https://github.com/pingdotgg/t3code/pull/37067
+#   https://github.com/pingdotgg/t3code/pull/37064
+#   https://github.com/pingdotgg/t3code/pull/32402
+#   https://github.com/pingdotgg/t3code/pull/32657
+#   https://github.com/pingdotgg/t3code/pull/38079
+#   https://github.com/pingdotgg/t3code/pull/37284
+#   https://github.com/pingdotgg/t3code/pull/37340
+#   https://github.com/pingdotgg/t3code/pull/38558
 #   https://github.com/pingdotgg/t3code/pull/35932
 #   https://github.com/pingdotgg/t3code/pull/35914
 #   https://github.com/pingdotgg/t3code/pull/35859
@@ -158,6 +171,7 @@ Feature: Formatted messages
     Then the heading and the list are shown as text
     And the quote, the code block and the table are each shown in their own form
 
+  # Upstream #39109: the phone took a paragraph's direction from its first word, so an English name turned Arabic left to right.
   # Upstream #22777: Arabic and Hebrew read and line up right to left. Each block takes the
   # direction of most of its words, each word voting by its first letter, inline code not voting
   # and a tie going to the first word, so a few English terms do not flip a line.
@@ -255,6 +269,13 @@ Feature: Formatted messages
     When the user copies the code block
     Then the code block's source is on the clipboard
     And the code block shows it was copied
+
+  # Upstream #37284: a copied command ended in a line break, which ran it as soon as it was pasted into a shell.
+  @backlog @shared
+  Scenario: A copied code block does not end in a line break
+    Given the agent's reply has a code block with the single line "sudo pacman -S patchelf"
+    When the user copies that code block
+    Then the clipboard holds "sudo pacman -S patchelf" with no line break after it
 
   # A reply's text that is not a link has the menu of text that cannot be
   # changed; a link keeps its own.
@@ -686,6 +707,14 @@ Feature: Formatted messages
     Then the reply shows a file chip reading "report.xlsx · L7"
     And following the chip opens "outputs/report.xlsx" at line 7
 
+  # Upstream #39012: once a workspace search had listed a file, its size was missing where a reply cited it.
+  @backlog @desktop @priority-low
+  Scenario: Pointing at a cited file shows its size even after a search found the file
+    Given the agent's reply cites the 2 KB file "quarterly-figures.md"
+    And the user found "quarterly-figures.md" while referencing a file in the composer
+    When the user points at the cited file
+    Then its path and its size of 2 KB are shown
+
   # Upstream #26871: a full stop after a file chip could wrap onto the next line by itself.
   @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Punctuation after a file chip stays on the chip's line
@@ -801,6 +830,14 @@ Feature: Formatted messages
       | "Qwen/Qwen2.5-Coder"  | left as code                     |
       | "vendor/jquery-3.6.0.min.js" | a file chip              |
 
+    # Upstream #32402: a relative path to a well-known file without an extension stayed plain code.
+    Examples: Well-known files without an extension
+      | code                  | shown                            |
+      | "docker/Dockerfile"   | a file chip                      |
+      | "src/Makefile"        | a file chip                      |
+      | "docs/README"         | a file chip                      |
+      | "origin/main"         | left as code                     |
+
     # Upstream #32403: a bare C++ source with a line, such as "allocator.cc:217", was read as a host
     # and port; ".cc" now reads as a file when a line follows and as a host otherwise.
     Examples:
@@ -815,6 +852,20 @@ Feature: Formatted messages
       | "/tmp/claude-1000/..."     | left as code |
       | "src/…/cart.ts:12"         | left as code |
       | "../shop/.env"             | a file chip  |
+
+  # Upstream #37750: a full path with a space in it stayed as code and could not be opened.
+  @backlog @desktop @mobile
+  Scenario Outline: A full path with spaces in code formatting is a file chip, a command is not
+    When the agent's reply holds the code "<code>"
+    Then "<code>" is <shown>
+
+    Examples:
+      | code                                  | shown        |
+      | /Users/me/Path Test/my notes.md       | a file chip  |
+      | ~/Library/Mobile Documents/notes.md   | a file chip  |
+      | /tmp/build/Path Test/notes.md         | a file chip  |
+      | /usr/bin/python3 -m venv .venv        | left as code |
+      | cd /tmp && ls                         | left as code |
 
   # Legacy: packages/client-runtime/src/markdownLinks.ts (parseMarkdownFileLink)
   @desktop @mobile @priority-low
@@ -986,11 +1037,14 @@ Feature: Formatted messages
       | plainly                            | beside the conversation        |
       | while holding Command or Control   | in the user's editor           |
 
+  # Upstream #37064: a linked PDF opens in the file viewer, as Word and Excel files do; it used to
+  # open in the in-app browser.
   @desktop @backlog
-  Scenario: A linked PDF opens in the in-app browser instead of the editor
+  Scenario: A linked PDF opens in the file viewer instead of the browser or the editor
     Given the agent's reply links to the file "docs/manual.pdf"
     When the user follows the link
-    Then "docs/manual.pdf" opens in the in-app browser beside the thread
+    Then "docs/manual.pdf" opens in the file viewer beside the thread
+    And the user can still choose to open it in the in-app browser
 
   @desktop @backlog
   Scenario: A link that names only a file finds the file in the project
@@ -1103,6 +1157,18 @@ Feature: Formatted messages
       | that is wider than the thread           | as wide as the thread, keeping its proportions       |
       | that is taller or wider than 480 points | within 480 points each way, keeping its proportions  |
 
+  # Upstream #38558: a lone wide screenshot in the user's message was cropped to its middle.
+  @backlog @desktop @mobile
+  Scenario Outline: A very <shape> image in the user's message is shown whole
+    Given the user's message has one image of <size> pixels
+    When the user reads the message
+    Then the whole image is visible, with its proportions kept
+
+    Examples:
+      | shape | size      |
+      | wide  | 600 by 40 |
+      | tall  | 40 by 600 |
+
   # Colours come from the fence's language, under its usual names and short forms; a fence that
   # names none, or one the app does not know, shows the code as it is.
   @shared
@@ -1188,6 +1254,15 @@ Feature: Formatted messages
     When the user plays it
     Then it plays, showing how far it has played
     And its length is shown once it is known
+
+  # Upstream #37340: audio in a reply stopped and lost its place once its row scrolled out of view.
+  @backlog @mobile @priority-low
+  Scenario: Audio playing in the conversation goes on when it scrolls out of view
+    Given the user is playing "note.wav" in the agent's reply on the phone
+    When a new reply pushes "note.wav" out of view
+    Then "note.wav" keeps playing
+    And audio the user paused is still at the same place when it is scrolled back to
+    And leaving the app pauses it
 
   # Upstream #21353: on the phone, documents the agent shares open in the viewer; tables open
   # as tables.
@@ -1328,6 +1403,12 @@ Feature: Formatted messages
       | http://nas.lan/                         | nas.lan                        |
       | http://wiki.corp/                       | wiki.corp                      |
 
+    # Upstream #32657: names under .localdomain were sent to the public icon service.
+    Examples: Names under .localdomain
+      | link                                    | host                           |
+      | http://localhost.localdomain:8080/      | localhost.localdomain          |
+      | http://devbox.localdomain:3000/         | devbox.localdomain             |
+
   @desktop @backlog @priority-low
   Scenario: A public site's icon is asked for by its name alone
     When the agent's reply links to "https://example.com:8443/docs" with the text "the docs"
@@ -1442,6 +1523,14 @@ Feature: Formatted messages
       | a table with a right-aligned column          | a Markdown table keeping the alignment and escaping pipes        |
       | a link to "javascript:alert(1)"              | the link's text without the link                                 |
       | an image                                     | the image as its description and address                         |
+
+  # Upstream #39150: items selected inside one list were copied without their numbers or bullets.
+  @backlog @desktop
+  Scenario: Items selected within one list keep their numbers and boxes
+    Given the agent's reply holds the list "1. Install", "2. Configure", "3. Deploy"
+    When the user selects from "Configure" to "Deploy" and copies
+    Then the clipboard holds "2. Configure" and "3. Deploy"
+    And items selected in a task list keep whether they are done
 
   @desktop @mobile @backlog
   Scenario: A list item with too much space after its marker is still text
@@ -1772,6 +1861,14 @@ Feature: Formatted messages
     When the user chooses "View instructions"
     Then "SKILL.md" opens in the thread's files
 
+  # Upstream #37900: the skill's details stayed open over the chat after its instructions were opened.
+  @backlog @desktop @priority-low
+  Scenario: Opening a skill's instructions closes its details
+    Given the details of the skill "$ui" are open over the conversation
+    When the user chooses "View instructions"
+    Then the instructions open beside the conversation
+    And the details are closed
+
   # Upstream #22120: tapping a skill chip in a message opens its instructions.
   @backlog @mobile
   Scenario: Tapping a skill chip in a reply opens the skill's instructions
@@ -1935,6 +2032,13 @@ Feature: Formatted messages
     Then the sent message shows them numbered 3 and 5
     And an agent's reply with "1." on every item still reads 1, 2, 3
 
+  # Upstream #38079: an indented outline was shown flush left once sent, though the agent got its spaces.
+  @backlog @shared
+  Scenario: A sent message keeps the spaces typed at the start of a line
+    When the user sends the lines "Plan", "   Step one" and "        Detail a" as one message
+    Then the sent message shows "Step one" and "Detail a" indented as they were typed
+    And a nested list, a quote or a code block in a message still reads as one
+
   # Upstream a11ad7424d60f6224aef2652727c3e8adc9a4e86: a link to a macOS app bundle showed the
   # app's icon and offered to open the app, on the machine the user sits at.
   @backlog @desktop @priority-low
@@ -1943,6 +2047,14 @@ Feature: Formatted messages
     When the agent's reply links "/Applications/Calculator.app"
     Then the link shows Calculator's icon
     And opening it opens Calculator
+
+  # Upstream #37067: a link to a Mac app had an empty space until its icon loaded, and for good when it failed.
+  @backlog @desktop @priority-low
+  Scenario: A link to a Mac app shows a folder until the app's icon is there
+    Given the desktop runs on a Mac against the MC on the same machine
+    When the agent's reply links "/Applications/Calculator.app" and its icon has not loaded
+    Then the link shows a folder
+    And the folder stays when the icon cannot be loaded
   # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
   # file and lost the spreadsheet notation.
   @backlog-desktop @backlog-mobile @shared

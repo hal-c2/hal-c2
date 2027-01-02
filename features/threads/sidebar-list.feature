@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/37557
+#   https://github.com/pingdotgg/t3code/pull/37500
 #   https://github.com/pingdotgg/t3code/pull/33873
 #   https://github.com/pingdotgg/t3code/pull/25269
 #   https://github.com/pingdotgg/t3code/pull/35614
@@ -1003,6 +1005,13 @@ Feature: The thread list
     Then each row is announced by its title first
     And the open thread is announced as current
 
+  # Upstream #37500: with a delegated task open, no row of the sidebar was marked as the open one.
+  @backlog @desktop @mobile
+  Scenario: An open delegated task marks its parent's row as the open one
+    Given "Fix checkout" delegated "Checkout tests" to another machine, and the thread list shows only "Fix checkout"
+    When the user opens "Checkout tests" beside the thread list
+    Then the row for "Fix checkout" is shown as the open one
+
   # Upstream #13491: the thread rows are reached in order, before the settled shelf and its footer.
   @desktop
   Scenario: A screen reader reaches the thread rows in order before the settled shelf
@@ -1274,6 +1283,14 @@ Feature: The thread list
     When the user sends the first message of a new thread
     Then the thread moves from its draft row straight to Working
     And it is not listed as idle or unsent on the way
+
+  # Upstream #37557: the sidebar jumped down to the new thread's row when its first message was sent.
+  @backlog @desktop
+  Scenario: Sending a new thread's first message leaves the thread list where it was
+    Given the thread list is longer than the window and the user is looking at its top
+    When the user sends the first message of a new thread
+    Then the thread list is still at its top
+    But opening a thread from the palette or a link brings its row into view
   # Upstream #34878: after a thread's worktree folder was deleted, its sidebar row still displayed
   # its saved branch name and worktree icon; missing worktrees now clear branch and icon while a
   # real detached-HEAD repository keeps its worktree status.

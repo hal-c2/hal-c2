@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39402
 #   https://github.com/pingdotgg/t3code/pull/18830 (dropped)
 #   https://github.com/pingdotgg/t3code/pull/25201 (dropped)
 #   docs/user/mobile-notifications.md (publishing must be on, HAL-C2 Connect required, 15-minute results)
@@ -151,6 +152,15 @@ Feature: Publishing agent activity
     When an agent changes state
     Then the MC retries after one, two, four, eight and sixteen seconds
     And it stops retrying after that until a newer update arrives
+
+  # Upstream #39402: after thirty seconds without a network the finished thread stayed "Working" on the
+  # phone. Dropped with HAL-C2 Connect, which carried the updates.
+  @dropped @mc
+  Scenario: A publish that could not reach the relay is retried until it goes through
+    Given the relay cannot be reached and the quick retries for a finished agent have run out
+    When the relay can be reached again
+    Then the MC publishes that the agent finished within a minute
+    And turning publishing off or a newer update ends the retries
 
   @dropped @mc
   Scenario: A newer update cancels a retry for an older one

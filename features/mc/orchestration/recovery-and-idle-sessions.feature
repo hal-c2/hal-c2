@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39734
+#   https://github.com/pingdotgg/t3code/pull/32413
+#   https://github.com/pingdotgg/t3code/pull/37266
+#   https://github.com/pingdotgg/t3code/pull/38582
 #   https://github.com/pingdotgg/t3code/pull/25603
 #   https://github.com/pingdotgg/t3code/pull/27222
 #   https://github.com/pingdotgg/t3code/pull/27836
@@ -846,6 +850,38 @@ Feature: Recovering from restarts and releasing idle sessions
     When the user resumes the queue of "t1"
     Then the run for "Next" starts and the agent answers it
 
+  # Upstream #32413: a run was marked running before its provider took the prompt, so a restart in
+  # between cancelled it and the prompt was lost.
+  @mc @backlog @priority-high
+  Scenario Outline: A prompt nobody is watching that its provider never took is sent again after a restart
+    Given "continue threads after restarts" is on
+    And <prompt> was sent to "t1" and the MC stopped before the provider took it
+    When the MC restarts
+    Then the same run of "t1" sends the prompt once and goes on
+    And whoever is waiting on it is not told it was cancelled
+
+    Examples:
+      | prompt                         |
+      | a delegated task               |
+      | a message from another agent   |
+      | a scheduled task's prompt      |
+
+  # Upstream #32413: the same guards as continuing a cut off turn hold back the resend.
+  @mc @backlog
+  Scenario Outline: A prompt its provider never took is not sent again when <reason>
+    Given "continue threads after restarts" is on
+    And a delegated task was sent to "t1" and the MC stopped before the provider took it
+    And <reason>
+    When the MC restarts
+    Then the prompt is not sent again
+
+    Examples:
+      | reason                                                  |
+      | the user stopped "t1"                                   |
+      | "t1" is snoozed                                         |
+      | "t1" is archived                                        |
+      | it was already sent again three times without being taken |
+
   # Upstream #15323: a restart continued a run the user had stopped and started the queue held behind it.
   @mc @priority-high
   Scenario: A restart keeps queued work waiting and work the user stopped stopped
@@ -890,6 +926,15 @@ Feature: Recovering from restarts and releasing idle sessions
     Then "t1" is continued with a note naming the subagent by its id
     And the note says the work will not report back on its own and should be resumed and awaited
 
+  # Upstream #37266: the note asked the agent to resume the subagent but not how, and most agents redid its work.
+  @backlog @mc @plugin-claude
+  Scenario: A restart note tells Claude how to resume a subagent it lost
+    Given "continue threads after restarts" is on
+    And a turn of "t1" was waiting on the Claude subagent "a44c0ed8" when the MC restarted
+    When "t1" is continued after the restart
+    Then the note says to resume "a44c0ed8" by sending it a message with Claude's SendMessage tool
+    And a subagent of another provider, or one with no known id, is named without that advice
+
   @mc @plugin-codex
   Scenario: A turn cut by a restart is told which native subagents it was waiting on
     Given "continue threads after restarts" is on
@@ -920,6 +965,8 @@ Feature: Recovering from restarts and releasing idle sessions
       | restarts           | Server restarted |
       | shuts down cleanly | Server shut down |
 
+  # Upstream #39734: the call's own record of running ended too, not only its row in the timeline.
+  # Upstream #38582: a Pi thread stayed Waiting on the worktree handoff that had moved it.
   # Upstream #29036: a tool call cut off when a session was released left the thread stuck showing "Waiting on background task" across later turns.
   @mc
   Scenario: A tool call cut off by releasing a session does not leave the thread stuck waiting

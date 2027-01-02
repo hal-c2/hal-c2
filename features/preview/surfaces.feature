@@ -1,4 +1,17 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39769
+#   https://github.com/pingdotgg/t3code/pull/39736
+#   https://github.com/pingdotgg/t3code/pull/39340
+#   https://github.com/pingdotgg/t3code/pull/38846
+#   https://github.com/pingdotgg/t3code/pull/38865
+#   https://github.com/pingdotgg/t3code/pull/38470
+#   https://github.com/pingdotgg/t3code/pull/38357
+#   https://github.com/pingdotgg/t3code/pull/37406
+#   https://github.com/pingdotgg/t3code/pull/30946
+#   https://github.com/pingdotgg/t3code/pull/38445
+#   https://github.com/pingdotgg/t3code/pull/38916
+#   https://github.com/pingdotgg/t3code/pull/37866
+#   https://github.com/pingdotgg/t3code/pull/29782
 #   https://github.com/pingdotgg/t3code/pull/35947
 #   https://github.com/pingdotgg/t3code/pull/25381
 #   https://github.com/pingdotgg/t3code/pull/31051
@@ -502,6 +515,15 @@ Feature: In-app preview browser
       Then "http://localhost:6379" is suggested
       And port 6379 receives no HTTP request and no TLS handshake
 
+    # Upstream #38916: every Antigravity thread listed two servers, which were the agent's own ports.
+    @backlog @mc
+    Scenario: The ports an agent opens for itself are not suggested as dev servers
+      Given an agent listens on a local port for its own use
+      And a command of that agent started a dev server on port 8000
+      When a client watches for local servers
+      Then "http://localhost:8000" is suggested
+      And the agent's own port is not
+
     # Upstream #27893
     @backlog @mc @priority-low
     Scenario: Listing local servers on its own can be turned off
@@ -641,6 +663,20 @@ Feature: In-app preview browser
       When a new dev server starts serving HTML on port 4321
       Then within a few seconds the client is told the list now includes port 4321
 
+    # Upstream #29782: the port scan ran every three seconds while every client was hidden.
+    @mc @backlog
+    Scenario Outline: The MC does not keep scanning for local servers while <activity>
+      Given a client is watching for local servers
+      When <activity>
+      Then the MC runs no scans for local servers on its own
+      When a client is in the foreground again
+      Then the scans go on and the list catches up
+
+      Examples:
+        | activity                              |
+        | every client is in the background     |
+        | no client has reported being in use   |
+
     @mc
     Scenario: The MC stops scanning when nobody is watching
       Given the last client stops watching for local servers
@@ -749,6 +785,14 @@ Feature: In-app preview browser
     Scenario: A focused page gets first use of zoom shortcuts
       When the user invokes zoom in, zoom out or reset while the page has focus
       Then the preview changes zoom only if the page did not handle the shortcut
+
+    # Upstream #39340: with the cursor in the page the close shortcut did nothing.
+    @backlog @desktop
+    Scenario: The close shortcut closes the browser tab while its page has focus
+      Given a browser tab is open beside the thread and its page has focus
+      When the user presses mod+w
+      Then that browser tab closes and the window stays open
+      And the page cannot keep the shortcut for itself
 
     # Upstream #25381: remote viewers recover from stalled first captures.
     @backlog @mc @desktop
@@ -1234,6 +1278,21 @@ Feature: In-app preview browser
       When a page from "https://other.example" asks to read the clipboard
       Then the user is asked about "https://other.example"
 
+    # Upstream #37866: pages were given the user's location without a question. A passing scenario
+    # above still lists the location as allowed.
+    @backlog @desktop @priority-high
+    Scenario Outline: A page asks before it learns the user's location
+      Given a page from "https://example.com" in a browser tab asks for the user's location
+      Then the user is asked whether "https://example.com" may know where they are
+      When the user <answer>
+      Then the page <result>
+      And "https://example.com" is not asked about the location again while the browser stays open
+
+      Examples:
+        | answer    | result            |
+        | allows it | gets the location |
+        | blocks it | gets no location  |
+
     # Upstream #26173: Enter typed into the page could otherwise accept a prompt the page raised.
     @desktop @priority-high
     Scenario Outline: A page's prompt starts on its refusing choice
@@ -1388,6 +1447,14 @@ Feature: In-app preview browser
         | toggle the sidebar            | toggles the sidebar                      |
         | toggle the right panel        | toggles the right panel                  |
         | maximise the right panel      | maximises or restores the right panel    |
+
+    # Upstream #39769: the page took the new-tab shortcut, and nothing happened.
+    @backlog @desktop
+    Scenario: The new-tab shortcut works while a page has the focus
+      Given a browser tab showing a page and the focus is in the page
+      When the user presses the new-tab shortcut
+      Then the menu of tabs to open appears
+      And dismissing it gives the focus back to the page
 
     @desktop
     Scenario: A page's link to another app asks before opening it
@@ -1631,6 +1698,15 @@ Feature: In-app preview browser
       Then the page does not react to the click
       And the pointer is a crosshair over the page
 
+    # Upstream #37866: a page's own script could press Attach for the user.
+    @backlog @desktop @priority-high
+    Scenario: A page cannot send an annotation by itself
+      Given the user is annotating a page in a browser tab
+      When a script of the page presses the annotation's Attach itself
+      Then nothing is attached to the draft and the user is still annotating
+      When the user attaches the annotation
+      Then it is attached once
+
     @backlog @desktop @priority-low
     Scenario Outline: A letter key switches the annotation tool
       Given the user is annotating a page in a browser tab
@@ -1762,6 +1838,14 @@ Feature: In-app preview browser
       When the user attaches the annotation
       Then the picture holds only the part of the element that is on screen
       But a mark wholly off screen is attached without a picture, saying the screenshot failed
+
+    # Upstream #38357: a page that redraws itself every few seconds lost the picked element, and the annotation its picture.
+    @backlog @desktop
+    Scenario: A picked element keeps its picture when the page redraws it
+      Given the user picked a card on a page that replaces the card every two seconds
+      When the page has replaced the card and the user attaches the annotation
+      Then the annotation carries a picture of the card where it was picked
+      But if the page was scrolled after the card was replaced, it is attached without a picture, saying the screenshot failed
 
     @backlog @desktop @priority-low
     Scenario: The comment box sits next to what was marked
@@ -2488,6 +2572,14 @@ Feature: In-app preview browser
       When the user opens "docs/manual.pdf" in the preview browser
       Then the tab opens at 390 by 844 under the profile "Work"
 
+    # Upstream #38470: opening a changed file again showed the copy the browser had kept.
+    @backlog @desktop
+    Scenario: A file opened again in the preview browser shows what it holds now
+      Given the user opened "report.html" in the preview browser from the files panel
+      And "report.html" has been changed on disk since
+      When the user closes the tab and opens "report.html" in the preview browser again
+      Then the tab shows the changed page
+
     # Upstream #21095: PDFs are shown by the client's own PDF viewer through its connection,
     # back and forward still work, and links inside the PDF open externally.
     @backlog @desktop @mobile
@@ -2615,6 +2707,15 @@ Feature: In-app preview browser
       Then the page is not reloaded
       And the form still holds what the user typed
 
+    # Upstream #39736: every finished command reloaded the page, which lost what was typed in it.
+    @backlog @desktop
+    Scenario: An HTML preview reloads only when the page or a file it uses changes
+      Given "report.html" is previewed, uses "style.css", and the user typed into its form
+      When the agent runs a command, or edits another page of the same folder
+      Then the page is not reloaded and the form still holds what the user typed
+      When the agent edits "style.css"
+      Then the page is reloaded with the new styles
+
     # Upstream #19919: agent-opened tabs in background threads open in the desktop browser.
     @backlog @desktop
     Scenario: A tab an agent opens in a background thread is ready when the user goes there
@@ -2657,6 +2758,20 @@ Feature: In-app preview browser
         | modal dialog |
         | popover      |
         | menu         |
+
+    # Upstream #38846: the marks and the comment were drawn underneath a page's popover or dialog.
+    @backlog @desktop
+    Scenario Outline: An annotation shows above the page's own <overlay>
+      Given the page shows a <overlay>
+      When the user starts annotating the page and picks a heading inside it
+      Then the heading's outline and the comment are shown above the <overlay>
+      And the comment can be typed
+      And they stay in view when the <overlay> closes
+
+      Examples:
+        | overlay      |
+        | modal dialog |
+        | popover      |
 
     # Upstream #29308: two downloads with the same name at once could overwrite each other.
     @backlog @desktop
@@ -2974,6 +3089,37 @@ Feature: In-app preview browser
       Given the default browser appearance is set to dark or system
       When the MC opens a server-hosted browser tab or adopts a popup from it
       Then the server-hosted tab and popup use the configured appearance instead of forcing light
+
+    # Upstream #38865: a server browser that drew nothing left a blank pane that loaded for ever.
+    # Dropped: the MC runs no browser of its own, the desktop draws every page.
+    @dropped @mc
+    Scenario: A page streamed from the server that never draws says so
+      Given the server's browser is connected but draws no picture
+      When ten seconds have passed
+      Then the pane says the server's browser is not drawing and stops showing that it loads
+
+    # Upstream #38445: a site's service worker saw the server's browser under another name, so the site kept asking to sign in.
+    # Dropped: the MC runs no browser of its own, the desktop draws every page.
+    @dropped @mc
+    Scenario: Every request of a server-hosted tab names the same browser
+      Given a page open in a server-hosted tab answers its requests from a service worker
+      When the page is loaded again
+      Then the site sees the same browser name from the page and from its service worker
+
+    # Upstream #30946: a request made before its frame existed stopped the server.
+    # Dropped: the MC runs no browser of its own, the desktop draws every page.
+    @dropped @mc
+    Scenario: A server-hosted tab's early navigation request does not stop the MC
+      Given a page in a server-hosted tab asks for an address before its frame exists
+      Then the MC keeps running and the tab does not show as loading
+
+    # Upstream #37406: a tab opened right after the server started stayed loading for good.
+    # Dropped: the MC runs no browser of its own, the desktop draws every page.
+    @dropped @mc
+    Scenario: A server-hosted tab opened as the MC starts loads its page
+      Given the MC has just started
+      When an agent opens a server-hosted tab
+      Then the tab shows its page instead of staying on loading
 
     # Upstream #19579: the phone closes a thread's browser tabs; the last one closed returns to the thread,
     # and a user without permission to operate previews cannot close them.

@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/24310
+#   https://github.com/pingdotgg/t3code/pull/38911
 #   https://github.com/pingdotgg/t3code/pull/35890
 #   https://github.com/pingdotgg/t3code/pull/33250
 #   https://github.com/pingdotgg/t3code/pull/25131
@@ -126,6 +128,19 @@ Feature: Saving settings from the desktop
       When HAL-C2 atomically saves updates to that file
       Then it uses a short temporary directory prefix beside the target and completes without ENAMETOOLONG
 
+    # Upstream #24310: changing a setting made a settings file only its owner could read readable by others.
+    @backlog @mc @priority-high
+    Scenario Outline: Saving a settings file never lets more people read it
+      Given the MC runs on Linux or macOS and <file>
+      When the user changes a setting of that MC
+      Then the settings file can be read and written by <who>
+
+      Examples:
+        | file                                                   | who                                 |
+        | its settings file can be read only by its owner        | only its owner                      |
+        | the user let their group read its settings file        | its owner, and read by their group  |
+        | it has no settings file yet                            | only its owner                      |
+
   Rule: This device's preferences stay on this device
 
     @desktop
@@ -163,6 +178,15 @@ Feature: Saving settings from the desktop
       When the desktop saves the device preference "appearance" as "dark"
       Then the desktop reports this device's preferences could not be saved
       And the device preference "appearance" is not set
+
+    # Upstream #38911: two overlapping saves on the phone could each be told how the other one went, which
+    # turned crash reports back on after the user had turned them off.
+    @backlog @shared
+    Scenario: Two device preferences saved at the same time each report their own result
+      Given a save of the device preference "timestampFormat" will fail
+      When the user changes "appearance" and "timestampFormat" before either is saved
+      Then "appearance" keeps the value the user chose
+      And only "timestampFormat" is reported as not saved and goes back to its earlier value
 
     # Upstream #19312: a stored value that no longer decoded blocked every later save of it.
     @backlog-desktop @backlog-mobile @shared

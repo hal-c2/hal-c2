@@ -1,4 +1,8 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39764
+#   https://github.com/pingdotgg/t3code/pull/38278
+#   https://github.com/pingdotgg/t3code/pull/38410
+#   https://github.com/pingdotgg/t3code/pull/38954
 #   https://github.com/pingdotgg/t3code/pull/34175
 #   https://github.com/pingdotgg/t3code/pull/34313
 #   https://github.com/pingdotgg/t3code/pull/25836
@@ -98,6 +102,20 @@ Feature: Device hub on an MC
     When a client lists devices
     Then Android devices are available
     And the device tools run with the SDK's platform-tools and emulator folders ahead of PATH
+
+  # Upstream #38278: a set ANDROID_HOME that held no SDK stopped the search there.
+  @backlog @mc
+  Scenario Outline: An ANDROID_HOME that is not an SDK does not hide the real one
+    Given ANDROID_HOME names a folder that holds no Android SDK
+    And a complete SDK is <where>
+    When a client lists devices
+    Then Android devices are available
+
+    Examples:
+      | where                                         |
+      | named by ANDROID_SDK_ROOT                     |
+      | where Android Studio puts it                  |
+      | the one whose "adb" is on the PATH            |
 
   # Legacy: apps/server/src/device/LocalDeviceHost.test.ts (Node.js missing, nothing installed)
   @mc
@@ -213,6 +231,15 @@ Feature: Device hub on an MC
     When a client opens it in a thread
     Then the emulator boots with emulated cameras
     And launch arguments the user set for it still apply
+
+  # Upstream #39764: an emulator updated while the MC ran kept the cameras of the old one until the
+  # MC restarted.
+  @backlog @mc @priority-low
+  Scenario: An updated Android emulator uses image cameras without restarting the MC
+    Given the MC found that the Android emulator cannot use image cameras
+    When the emulator is updated to a version that can, and a client opens a device
+    Then the emulator boots with the camera showing the image chosen for it
+    And opening a device checks the emulator again only after it changed
 
   # Upstream #22012: a failed boot shows what the device hub reported, capped at 2,000 characters
   @mc
@@ -466,6 +493,14 @@ Feature: Device hub on an MC
     Given a client that cannot set headers on an image stream
     When it opens the stream with a WebSocket ticket in the query
     Then the MC accepts the ticket while it lasts
+
+  # Upstream #38410: a device being watched stalled once an hour, each time the session was renewed.
+  @mc @desktop @mobile @backlog
+  Scenario: A device stream goes on when the session that opened it is renewed
+    Given a client watches a device's stream that it opened with a ticket
+    When the client's session is renewed and the time it first had runs out
+    Then the stream is still relayed
+    But it ends when the session is revoked
 
   @mc
   Scenario Outline: A hub that cannot answer is reported
@@ -731,6 +766,15 @@ Feature: Device hub on an MC
     And the device list warns that virtual devices could not be listed
     When a later listing succeeds
     Then the warning is gone
+
+  # Upstream #38954: without a Java runtime the listing of virtual devices failed first, and a tablet
+  # on the USB cable was never looked for.
+  @mc @backlog
+  Scenario: A connected Android device is listed when virtual devices cannot be read first
+    Given an Android tablet is connected by USB and the Android tools cannot list virtual devices
+    When the device list is read for the first time
+    Then the tablet is listed as a physical device and can be opened
+    And the device list warns that virtual devices could not be listed
 
   # Upstream #34175: archiving or deleting a thread or its project left its device sessions claimed.
   @mc

@@ -1,4 +1,10 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/39027
+#   https://github.com/pingdotgg/t3code/pull/39299
+#   https://github.com/pingdotgg/t3code/pull/39502
+#   https://github.com/pingdotgg/t3code/pull/31021
+#   https://github.com/pingdotgg/t3code/pull/37325
+#   https://github.com/pingdotgg/t3code/pull/37156
 #   https://github.com/pingdotgg/t3code/pull/31038
 #   https://github.com/pingdotgg/t3code/pull/36635
 #   https://github.com/pingdotgg/t3code/pull/36526
@@ -94,6 +100,15 @@ Feature: Runs and turns
     Then "t1" has a provider session for "codex" that is ready
     And "t1" has a provider thread for "codex" recording run ordinal 1
     And "t1" has one root checkpoint scope rooted at its working directory
+
+  # Upstream #39502: a finished turn stayed running for minutes behind the output of twenty other
+  # threads.
+  @backlog @mc @priority-high
+  Scenario: A finished turn does not wait behind the output of other threads
+    Given twenty other threads' agents are streaming output faster than the MC can save it
+    When the agent of "t1" finishes its turn
+    Then the run of "t1" is completed before the other threads' waiting output is saved
+    And what each thread's agent wrote is still saved in the order it was written
 
   @mc
   Scenario: A later run reuses the provider thread and moves the checkpoint scope to it
@@ -254,6 +269,26 @@ Feature: Runs and turns
   Scenario: A provider that dies while starting the turn says why
     Given the provider process exits saying "Config files in mise.toml are not trusted." while "t1" starts a turn
     Then the run is failed, and its error ends with "It said:\nConfig files in mise.toml are not trusted."
+
+  # Upstream #39299: macOS refusing the CLI a project in Desktop, Documents or Downloads showed only
+  # that the turn could not start.
+  @backlog @mc @shared
+  Scenario Outline: A provider CLI refused access to the project folder says how to grant it
+    Given on macOS the <provider> CLI exits with code 1 as it starts, printing "Operation not permitted (EPERM)"
+    When the user sends a message on <provider>
+    Then the turn fails saying the CLI exited with code 1
+    And it says to allow access under System Settings > Privacy & Security > Files and Folders
+    And what the CLI printed is in the MC's log and not in the message
+
+    @plugin-claude
+    Examples:
+      | provider |
+      | Claude   |
+
+    @plugin-codex
+    Examples:
+      | provider |
+      | Codex    |
 
   # Upstream #16303: known reasons a provider refused a turn were hidden behind a generic failure.
   @mc @priority-low
@@ -558,6 +593,15 @@ Feature: Runs and turns
       | cause                                                   | message                                                                                                                  |
       | the MC cannot tell whether handed-over history arrived  | HAL-C2 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.       |
 
+  # Upstream #37156: a request over the gateway's size limit failed with the gateway's raw HTML page.
+  @backlog @mc @shared
+  Scenario: A turn whose request is too large for the provider says so and how to go on
+    When a turn of "t1" fails because the provider's gateway answers 413 with an HTML page
+    Then the thread says its request is too large for the provider and that trying again fails the same way
+    And it suggests starting a fresh session with /clear or continuing in a new thread
+    And the gateway's HTML is not shown
+    And a rate limit that mentions the number 413 keeps its own message
+
   @mc @priority-high
   Scenario Outline: A failure message never shows credentials
     When the provider fails a turn of "t1" with a message holding <secret>
@@ -626,6 +670,27 @@ Feature: Runs and turns
     Given the provider of "t1" cannot be signed out
     When the user sends the sign-out command by itself to "t1"
     Then the run fails with "Provider sign-out failed" and the provider's reason
+
+  # Upstream #39027: an agent or a scheduled task could sign out the account everyone shares.
+  @backlog @mc @priority-high
+  Scenario Outline: A sign-out command that no person sent signs nobody out
+    Given the provider of "t1" has a sign-out command
+    When <sender> sends that command by itself to "t1"
+    Then the run fails saying only a person who may manage providers can sign out
+    And the provider stays signed in
+
+    Examples:
+      | sender           |
+      | another agent    |
+      | a scheduled task |
+
+  # Upstream #39027: with a file attached the words are an ordinary prompt and need no extra permission.
+  @backlog @mc @priority-low
+  Scenario: A sign-out command sent with an attachment goes to the agent
+    Given the provider of "t1" has a sign-out command
+    When the user sends that command to "t1" with a file attached
+    Then the agent receives it as an ordinary message
+    And the provider stays signed in
 
   @mc
   Scenario: Compacting a thread with no conversation is refused
@@ -785,6 +850,20 @@ Feature: Runs and turns
       | the MC cannot record it or its subagent's thread until storage recovers                           | failed      |
       | it completes while the MC cannot record it and its provider process exits before storage recovers | failed      |
 
+  # Upstream #37325: commands and subagents of a provider process that had died stayed Running until the user pressed Stop.
+  @backlog @mc @shared @priority-high
+  Scenario Outline: Work a provider process was running ends when that process dies
+    Given "t1" has <work> in its provider's process
+    When the provider's process is killed
+    Then that work is shown as ended, not as running
+    And "t1" no longer reads as working or waiting
+    And work the user stopped before that keeps the outcome Stop gave it
+
+    Examples:
+      | work                                                           |
+      | a command running in its current turn                          |
+      | a provider subagent still at work after its turn has completed |
+
   # hal-c2#1398: a completed Codex turn leaves its subagents at work in their own threads, and
   # the run's end recorded once storage recovered ended them anyway.
   @mc
@@ -852,6 +931,7 @@ Feature: Runs and turns
       | stop       |
       | Force stop |
 
+  # Upstream #31021: an OpenCode 1 server that never answered the Stop was retried for good instead of offering Force stop.
   # Upstream #27252: under kernel memory throttling every provider froze for hours; Stop waited on
   # the provider with no time limit and queued every later action of the thread behind it.
   @mc @shared @priority-high
