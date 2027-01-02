@@ -3,7 +3,7 @@
 
 use serde_json::{Value as Json, json};
 
-use crate::harness::{Outcome, Q, Steps, show, text};
+use crate::harness::{Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::phone::composer::{
     commands_of, composer, flag_of, last_dispatch, listed_model, pick_in_sheet, pick_model, queue,
