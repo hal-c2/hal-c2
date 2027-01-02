@@ -6,7 +6,7 @@ import { chunk, markdownBlockLines, plainText, wrapChunks } from "./styledText.t
 import { textLine, type TimelineLine } from "./timelineState.ts";
 
 /** Rows of a question shown above its options. */
-const QUESTION_ROWS = 8;
+export const QUESTION_ROWS = 8;
 
 export interface QuestionLines {
   readonly lines: ReadonlyArray<TimelineLine>;

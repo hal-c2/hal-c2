@@ -3,9 +3,11 @@ import OpenTUI
 // What the agent's extensions say of themselves (Shell.state.extensionStatus), a row each,
 // at the foot of the conversation: right above the prompt, at the timeline's width. It takes
 // four rows at most, and no more than `room`; what does not fit is counted.
-Item {
+Rectangle {
     id: panel
     objectName: "extensionStatus"
+    // Over the row the timeline draws even when it is left none.
+    color: Theme.colors.bg
     readonly property var statuses: Shell.state.extensionStatus
     // The rows the pane has for it.
     property int room: 4

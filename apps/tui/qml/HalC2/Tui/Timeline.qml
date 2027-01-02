@@ -91,18 +91,37 @@ ScrollView {
     readonly property bool awayFromEnd: timeline.kind === "thread"
         && (!timeline.showingLatest || contentHeight - layoutHeight - contentY > 1)
 
-    // Whether the selected request's row has left the view, so the panel under the
-    // timeline says it instead. A row the panel itself pushes out stays out, so the
-    // two never alternate. Told to the host only when it changes.
-    function checkApproval() {
-        const anchor = timeline.approvalAnchor
-        const hidden = !!anchor && (awayFromEnd
-            || contentHeight - rowTop(anchor.key) - anchor.line > layoutHeight)
-        if (hidden !== Shell.state.approvals.offscreen) {
-            Shell.dispatch("approval.offscreen", { hidden })
-        }
+    // Which waiting calls' rows are in view from their heading to their answers: the panel
+    // under the timeline says the selected one when it is not. A row the panel itself pushes
+    // out stays out, so the two never alternate. Told to the host only when it changes.
+    property var rowsInView: null
+    function askRows(item, ask) {
+        for (const box of item?.children ?? [])
+            for (const text of box.children)
+                if (text.objectName === "ask-" + ask) return { top: item.y + box.y + text.y, rows: text.layoutHeight, lines: text.run.lines.length }
+        return null
     }
-    onAwayFromEndChanged: Qt.callLater(checkApproval)
+    function checkApprovals() {
+        const inView = {}
+        for (const anchor of timeline.approvalAnchors) {
+            const item = rowItem(anchor.key)
+            const drawn = askRows(item, anchor.ask)
+            // Not laid out, new or with the panel in all the rows: what was said of it stands,
+            // and this runs again once it is.
+            if (!drawn || drawn.rows < drawn.lines || item.layoutHeight < drawn.rows) {
+                if (rowsInView !== null && anchor.ask in rowsInView) inView[anchor.ask] = rowsInView[anchor.ask]
+                continue
+            }
+            inView[anchor.ask] = drawn.top >= contentY && drawn.top + drawn.rows <= contentY + layoutHeight
+        }
+        if (JSON.stringify(inView) === JSON.stringify(rowsInView)) return
+        rowsInView = inView
+        Shell.dispatch("approval.rows", { inView })
+    }
+    function rowsMoved() {
+        if (timeline.approvalAnchors.length > 0) Qt.callLater(checkApprovals)
+    }
+    onContentYChanged: rowsMoved()
 
     // A thread opened (or another one chosen) shows its newest output once its rows
     // arrive, however far the last one was scrolled; the page key says which thread.
@@ -116,7 +135,7 @@ ScrollView {
     }
     onTimelineChanged: {
         if (opening && timeline.items.length > 0) settleOpening()
-        Qt.callLater(checkApproval)
+        Qt.callLater(checkApprovals)
     }
 
     // Rows mount over a few frames: every height change while opening goes to the
@@ -193,11 +212,11 @@ ScrollView {
             if (added > 0) scrollBy(added)
         }
         askForEarlier()
-        Qt.callLater(checkApproval)
+        Qt.callLater(checkApprovals)
     }
     onLayoutHeightChanged: {
         askForEarlier()
-        Qt.callLater(checkApproval)
+        Qt.callLater(checkApprovals)
     }
 
     // A timeline that leaves room in the view loads the turns before it by itself.
@@ -247,8 +266,12 @@ ScrollView {
                 onYChanged: {
                     if (scroller.seeking) Qt.callLater(scroller.seek)
                     if (scroller.holding === entryData.key) scroller.keepHeld()
+                    scroller.rowsMoved()
                 }
-                onLayoutHeightChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
+                onLayoutHeightChanged: {
+                    if (scroller.seeking) Qt.callLater(scroller.seek)
+                    scroller.rowsMoved()
+                }
                 flexDirection: "row"
                 flexShrink: 0
                 justifyContent: entryData.align === "right" ? "flex-end" : "flex-start"

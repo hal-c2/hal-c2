@@ -29,15 +29,29 @@ Rectangle {
         objectName: "conversationPane"
         // What a short terminal has no room for is cut inside the border, not drawn over it.
         overflow: "hidden"
-        // The rows from the top of the timeline down that no other panel under it takes.
-        readonly property int spareRows: layoutHeight - 1 - timelineView.y
-            - (scrollToEnd.visible ? 1 : 0)
-            - (planView.visible ? planView.layoutHeight : 0)
-            - (approvalsView.visible ? approvalsView.layoutHeight : 0)
+        // The rows under the thread's header go to an approval first, as many as it takes, for
+        // what it does not show cannot be approved. The others get `after` what was taken before
+        // them, in this order: the way to the end, the plan, the extensions' statuses. The
+        // conversation has the rest, and a row of its own where there are two.
+        readonly property int room: Math.max(0, layoutHeight - 1 - timelineView.y)
+        readonly property int approvalRows: Shell.state.approvals.form?.rows ?? 0
+        readonly property int endRows: scrollToEnd.visible ? 1 : 0
+        readonly property int planRows: planView.visible ? planView.rows : 0
+        function after(taken) {
+            const left = Math.max(0, room - taken)
+            return left > 1 ? left - 1 : left
+        }
+        // The host fits the approval to them.
+        function tellRoom() { Shell.dispatch("approval.room", { rows: room }) }
+        onRoomChanged: Qt.callLater(tellRoom)
+        Component.onCompleted: Qt.callLater(tellRoom)
         visible: !conversation.filesOpen && !conversation.spaceOpen && !conversation.diffOpen && !conversation.imageOpen
         flexDirection: "column"
         flexGrow: 1
         flexShrink: 1
+        // Its panels are fitted to its height, so that never comes from them: on a terminal made
+        // shorter they would hold the rows they had.
+        flexBasis: 0
         border.width: 1
         border.style: "rounded"
         border.color: Theme.colors.faint
@@ -201,18 +215,21 @@ Rectangle {
         Text {
             id: scrollToEnd
             objectName: "scrollToEnd"
-            visible: timelineView.visible && timelineView.awayFromEnd
+            visible: timelineView.visible && timelineView.awayFromEnd && pane.room - pane.approvalRows > 1
             flexShrink: 0
             text: "[ ▾ Scroll to end" + Shell.state.keyHints.scrollEnd + " ]"
             color: Theme.colors.accent
             onMouseDown: Qt.callLater(Shell.dispatch, "timeline.showEnd")
         }
-        PlanStatus { id: planView; visible: !conversation.draft && Shell.state.planStatus !== null }
-        Approvals { id: approvalsView; visible: !conversation.draft && Shell.state.approvals.panel }
+        PlanStatus {
+            id: planView
+            visible: !conversation.draft && rows > 0
+            room: pane.after(pane.approvalRows + pane.endRows)
+        }
+        Approvals { visible: !conversation.draft && form !== null && form.rows > 0 }
         ExtensionStatus {
             visible: !conversation.draft && whole > 0
-            // The conversation keeps a row of its own where there are two.
-            room: pane.spareRows > 1 ? pane.spareRows - 1 : pane.spareRows
+            room: pane.after(pane.approvalRows + pane.endRows + pane.planRows)
         }
     }
     FilesPanel {}

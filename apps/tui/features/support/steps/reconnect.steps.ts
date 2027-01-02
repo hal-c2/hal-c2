@@ -215,6 +215,8 @@ step("an approval prompt is open", async (ctx: ApprovalWorld) => {
 async function answerAndFail(ctx: ApprovalWorld, detail: string) {
   const reply = deferred();
   ctx.respond!.approve = () => reply.promise;
+  // The user answers what is on the screen.
+  await snapshot(ctx);
   await pressKey(ctx, "Ctrl+A");
   expect(recorded(ctx, "approve")).toEqual([[ctx.thread!.id, "r1", "accept"]]);
   reply.reject(new Error(detail));

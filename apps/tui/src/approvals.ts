@@ -4,7 +4,7 @@ import type {
   ProviderApprovalOption,
 } from "@hal-c2/contracts";
 
-import { askedAt } from "./requestKey.ts";
+import { askedAt, requestKey } from "./requestKey.ts";
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
@@ -23,6 +23,23 @@ export interface PendingApproval {
   readonly notResumable: boolean;
 }
 
+/**
+ * One request as it is shown: `command` is what it asks for in the words on the screen. Another
+ * thread's, or another command under the same id, is another one.
+ */
+export const askKey = (threadId: string, approval: PendingApproval, command: string): string =>
+  Bun.hash(
+    JSON.stringify([
+      threadId,
+      requestKey(approval),
+      approval.requestKind,
+      command,
+      approval.reason,
+      approval.fullAccessOverride,
+      approval.options,
+    ]),
+  ).toString(36);
+
 /** What a request says about itself, the same on its timeline row and in the panel. */
 export function describeApproval(
   approval: PendingApproval,
@@ -38,6 +55,19 @@ export function describeApproval(
   /** "^A Approve", or the label alone when no key gives that answer. */
   const answer = (option: { key: string; label: string }) =>
     [option.key, option.label].filter(Boolean).join(" ");
+  const answers = !canRespond
+    ? []
+    : [
+        ...options.map((option) => ({
+          text: answer(option),
+          rank: KEPT_LONGEST.indexOf(option.decision),
+        })),
+        // The prompt's text goes with a decline as the reply.
+        ...(options.some((option) => option.decision === "decline")
+          ? keyed(keyName("approval.reply"), "Deny with reply")
+          : []
+        ).map((text) => ({ text, rank: KEPT_LONGEST.length })),
+      ];
   return {
     options,
     // A provider's caution sits on the line of the option it is about.
@@ -52,17 +82,19 @@ export function describeApproval(
     why: approval.fullAccessOverride ? fullAccessExplanation(approval.fullAccessOverride) : "",
     canRespond,
     problem: canRespond ? "" : PROVIDER_GONE,
-    // The chords that answer it. The prompt's text goes with a decline as the reply.
-    chords: canRespond
-      ? [
-          ...options.map(answer),
-          ...(options.some((option) => option.decision === "decline")
-            ? keyed(keyName("approval.reply"), "Deny with reply")
-            : []),
-        ]
-      : [],
+    // The chords that answer it, with the order they are kept in where not all fit.
+    answers,
+    chords: answers.map(({ text }) => text),
   };
 }
+
+const KEPT_LONGEST: ReadonlyArray<ProviderApprovalDecision> = [
+  "accept",
+  "decline",
+  "cancel",
+  "acceptForSession",
+  "acceptAlways",
+];
 
 /** What the web's approval panel says when the request cannot be answered. */
 export const PROVIDER_GONE = "Provider process is gone — interrupt or restart the run to respond.";

@@ -10,7 +10,15 @@ import { step } from "../../steps.ts";
 import { cellAt, cellOn, expectColour, rectOf, textAt } from "../design.ts";
 import { PROVIDERS } from "../fakeClient.ts";
 import { chooseCommand } from "../threadUi.ts";
-import { findObject, pressKey, settle as settleHost, snapshot, typeText } from "../world.ts";
+import {
+  findObject,
+  pressKey,
+  resize,
+  settle as settleHost,
+  snapshot,
+  typeText,
+  type World,
+} from "../world.ts";
 import { prepareHost, seedLocalFiles, type ComposerWorld } from "./composer.steps.ts";
 import { restartClient } from "./controls.steps.ts";
 import {
@@ -87,10 +95,52 @@ step("the agent asks to run {string}", async (ctx: TurnWorld, command: string) =
     requestKind: "command",
     prompt: command,
   });
+  // The user answers what is on the screen.
+  await settleHost(ctx);
 });
 
 step("the agent has three pending approvals", async (ctx: ThreadWorld) => {
   await askApprovals(ctx, ["rm -rf build", "git push", "npm publish"]);
+});
+
+step("the terminal is made {int} by {int}", async (ctx: World, columns: number, rows: number) => {
+  await resize(ctx, columns, rows);
+  await settleHost(ctx);
+});
+
+const LONG_COMMAND = `tar czf backup.tgz ${"src/cart.ts ".repeat(12)}&& rm -rf src`;
+
+step("the agent asks to run a command longer than the terminal has rows for", async (ctx) => {
+  await updateThread(ctx as ThreadWorld, (detail) => ({
+    activities: [...detail.activities, approvalRequest("r1", LONG_COMMAND, 9)],
+  }));
+  await settleHost(ctx as ThreadWorld);
+});
+
+step(
+  "the start of the command shows with the keys that answer it, and the plan makes room",
+  async (ctx: ThreadWorld) => {
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("▸ command: tar czf backup.tgz");
+    expect(screen).toContain("… PgDn");
+    expect(screen).toContain("^A Approve · ");
+    expect(screen).toContain("^R Decline");
+    expect(screen).not.toContain("rm -rf src");
+    expect(screen).not.toContain("Plan · ");
+  },
+);
+
+step("the rest of the command shows", async (ctx: ThreadWorld) => {
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("rm -rf src");
+  expect(screen).not.toContain("PgDn");
+  expect(screen).toContain("^A Approve · ");
+});
+
+step("the request stays pending out of view", async (ctx: ThreadWorld) => {
+  expect(recorded(ctx, "approve")).toEqual([]);
+  expect(hostState(ctx, "approvals").count).toBe(1);
+  expect(await snapshot(ctx)).not.toContain("rm -rf build");
 });
 
 step("the key hints offer {string}", async (ctx: ThreadWorld, hint: string) => {

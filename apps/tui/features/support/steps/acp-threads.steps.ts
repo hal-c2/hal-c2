@@ -25,7 +25,7 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { findObject, pressKey, snapshot, typeText, settle as settleHost } from "../world.ts";
 import { composer } from "./composer.steps.ts";
 import { chooseInPicker, openModelPicker } from "./controls.steps.ts";
 import { noList, planRows } from "./opencode-turns.steps.ts";
@@ -244,6 +244,8 @@ step("the user is asked to approve running {string}", async (ctx: TurnWorld, lin
 });
 
 step("once the user approves, {string} can run it in a terminal", async (ctx: ReturnsWorld) => {
+  // The row is approved once the client has seen it drawn.
+  await settleHost(ctx);
   await pressKey(ctx, "Ctrl+A");
   await settle();
   expect(recorded(ctx, "approve")).toEqual([[ctx.thread!.id, REQUEST, "accept", undefined]]);

@@ -11,6 +11,7 @@ import type {
 } from "@opentui/core";
 import { unwrapStore, type Item, type QmlEngine, type QmlTypeFactory } from "opentui-qml";
 
+import { drawsAsk } from "./drawnAsks.ts";
 import { chipFile, chunk, plainText, type StyledText } from "./styledText.ts";
 import { reorderedRows } from "./textDirection.ts";
 import type { TimelineLine } from "./timelineState.ts";
@@ -34,6 +35,8 @@ export interface TimelineRun {
   readonly box: NonNullable<TimelineLine["box"]> | null;
   /** Drawn beside the text, which wraps next to it: the run is that one line. */
   readonly right: Part | null;
+  /** The approval (`askKey`) whose lines these all are, so its rows are this text's; "" for none. */
+  readonly ask: string;
 }
 
 const cellsOf = (text: string) => Bun.stringWidth(text);
@@ -58,20 +61,24 @@ export function timelineRuns(
 ): ReadonlyArray<TimelineRun> {
   const runs: TimelineRun[] = [];
   let open: DrawnLine[] | null = null;
+  let asked = "";
   for (const line of lines) {
+    const ask = line.ask?.ask ?? "";
+    if (ask !== asked) open = null;
+    asked = ask;
     const image = line.image ?? null;
     const tiles = line.tiles ?? null;
     const box = line.box ?? null;
     const right = rightOf(line);
     const beside = right !== null && gapBefore(line, right, width) === null ? right : null;
     if (image !== null || tiles !== null || box !== null || beside !== null) {
-      runs.push({ lines: [line], width, image, tiles, box, right: beside });
+      runs.push({ lines: [line], width, image, tiles, box, right: beside, ask });
       open = null;
-    } else if (open !== null && open.length < RUN_LINES) {
+    } else if (open !== null && (ask !== "" || open.length < RUN_LINES)) {
       open.push(line);
     } else {
       open = [line];
-      runs.push({ lines: open, width, image: null, tiles: null, box: null, right: null });
+      runs.push({ lines: open, width, image: null, tiles: null, box: null, right: null, ask });
     }
   }
   return runs;
@@ -307,6 +314,12 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
       const text = this.renderable as TextBufferRenderable;
       dropEmptySelections(text.ctx as CliRenderer);
       selectBareWords(text);
+      // The approval this text asks for, its run's unless it is set.
+      this.defineProperty("ask", { type: "var", value: "" });
+      drawsAsk(
+        text,
+        () => (this.peek("ask") as string) || (this.peek("run") as TimelineRun | null)?.ask || "",
+      );
       selectAsWritten(text, () => this.peek("run") as TimelineRun | null);
       this.defineProperty("run", {
         type: "var",

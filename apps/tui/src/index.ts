@@ -15,6 +15,7 @@ import { watchOuterColours } from "./terminalColours.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
 import { rebindFile } from "./keymap.ts";
+import { drawnAsks } from "./host/drawnAsks.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
 import { setTerminalReorders, terminalReorders } from "./host/textDirection.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
@@ -314,6 +315,7 @@ async function main(): Promise<void> {
               height: renderer.resolution.height / renderer.height,
             }
           : null,
+      drawnAsks: () => drawnAsks(renderer),
       outerColours: () => outer.colours(renderer.themeMode),
       copyToClipboard: (text) => {
         renderer.copyToClipboardOSC52(text);

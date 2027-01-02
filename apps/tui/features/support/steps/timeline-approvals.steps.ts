@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 import { PROVIDER_GONE } from "../../../src/approvals.ts";
 import { step } from "../../steps.ts";
 import { STATUS_ICONS } from "../../../src/icons.ts";
-import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { findObject, lookFor, pressKey, snapshot, typeText } from "../world.ts";
 import {
   approvalResolved,
   clickText,
@@ -193,8 +193,9 @@ step("the approval cannot be answered", async (ctx: TurnWorld) => {
   expect(recorded(ctx, "approve")).toEqual([]);
   expect(hostState(ctx, "approvals").count).toBe(1);
   // The panel says why in place of the keys that would answer.
-  expect(findObject(ctx, "approvalHint").get("visible")).toBe(false);
-  expect(shownText(findObject(ctx, "approvalProblem").get("text"))).toBe(PROVIDER_GONE);
+  expect(lookFor(ctx, "approvalHint")).toBeNull();
+  const said = shownText(findObject(ctx, "approvalProblem").get("text"));
+  expect(said.replaceAll("\n", " ")).toBe(PROVIDER_GONE);
   expect(await snapshot(ctx)).toContain("Provider process is gone");
 });
 
