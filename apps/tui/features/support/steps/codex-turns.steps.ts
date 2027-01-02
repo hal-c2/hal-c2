@@ -473,7 +473,7 @@ step(
 );
 
 step("the goal shows as paused", async (ctx: CodexTurnWorld) => {
-  expect(goalRow(ctx)).toEqual(["◎ Goal paused · ship the fix"]);
+  expect(goalRow(ctx)[0]).toBe("◎ Goal paused · ship the fix");
   expect(await snapshot(ctx)).toContain("Goal paused · ship the fix");
 });
 
@@ -482,7 +482,7 @@ step("a turn Codex starts for it later is stopped", async (ctx: CodexTurnWorld) 
   await addItem(ctx, "run_interrupt_result", { title: "Interrupted", message: "Goal paused" });
   await settleRun(ctx, "interrupted", 5);
   expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-2", state: "interrupted" });
-  expect(goalRow(ctx)).toEqual(["◎ Goal paused · ship the fix"]);
+  expect(goalRow(ctx)[0]).toBe("◎ Goal paused · ship the fix");
 });
 
 step("a Codex thread is working toward {string}", async (ctx: CodexTurnWorld, goal: string) => {

@@ -24,13 +24,14 @@ it("says what a goal spent, of a budget when it has one, and Claude's checks", (
   expect(goalUsage({ ...goal, tokenBudget: 2_000_000 })).toBe("");
 });
 
-it("can be gone on with only where Codex stopped short of it", () => {
+it("can be gone on with where its agent stopped short of it, but for Claude", () => {
   const stopped = (driver: string, status: string) =>
     goalStopped({ driver, goal: { ...goal, status } } as unknown as OrchestrationV2ProviderThread);
   expect(
     ["paused", "blocked", "usage_limited", "budget_limited"].map((s) => stopped("codex", s)),
   ).toEqual([true, true, true, true]);
   expect(["active", "complete"].map((status) => stopped("codex", status))).toEqual([false, false]);
+  expect(stopped("opencode", "paused")).toBe(true);
   expect(stopped("claudeAgent", "paused")).toBe(false);
 });
 

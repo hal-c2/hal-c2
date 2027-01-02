@@ -12,7 +12,7 @@ export interface GoalControls {
 
 /** Whether the provider can go on with the goal it stopped short of. Claude has no way to. */
 export const goalStopped = ({ driver, goal }: OrchestrationV2ProviderThread): boolean =>
-  driver === "codex" && !!goal && goal.status !== "active" && goal.status !== "complete";
+  driver !== "claudeAgent" && !!goal && goal.status !== "active" && goal.status !== "complete";
 
 /** A goal can go at any time. Resuming one would stop the running turn, so it waits for its end. */
 export function goalControls(detail: OrchestrationThread | null): GoalControls {

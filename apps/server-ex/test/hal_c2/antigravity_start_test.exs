@@ -151,6 +151,56 @@ defmodule HalC2.AntigravityStartTest do
     File.write!(path, header <> String.duplicate("x", body))
   end
 
+  describe "what an instance says of its access before it connected" do
+    setup do
+      start_supervised!(HalC2.Settings)
+      on_exit(fn -> for key <- [:models, :unauthenticated], do: forget(key) end)
+    end
+
+    test "names its API key, and a Google account only where one signs in", %{tmp_dir: dir} do
+      # As once the runtime was looked at, which asks nothing of the account.
+      HalC2.PersistentTerm.put({HalC2.Acp, "antigravity", :models}, [])
+      google = access(dir, "oauth-personal", %{})
+      assert google["message"] =~ "Google account access is not checked yet"
+      assert google["auth"] == %{"status" => "unknown"}
+
+      for {method, label} <- [
+            {"gemini-api-key", "Gemini API key"},
+            {"agent-platform", "Agent Platform"}
+          ] do
+        missing = access(dir, method, %{})
+        assert missing["message"] =~ "API key"
+        assert %{"type" => ^method, "label" => ^label} = missing["auth"]
+
+        unchecked = access(dir, method, %{"apiKey" => "made-up"})
+        assert unchecked["message"] =~ "Connect with #{label} to load models."
+
+        HalC2.PersistentTerm.put({HalC2.Acp, "antigravity", :unauthenticated}, true)
+        out = access(dir, method, %{"apiKey" => "made-up"})
+        assert out["message"] =~ "Connect with #{label} to use Antigravity"
+        assert out["auth"] == %{"status" => "unauthenticated", "type" => method, "label" => label}
+        forget(:unauthenticated)
+      end
+    end
+
+    defp access(dir, method, fields) do
+      {settings, version} = HalC2.Settings.get()
+      agy = runnable(Path.join(dir, "bin/agy"))
+      config = Map.merge(%{"authMethod" => method, "binaryPath" => agy}, fields)
+
+      {:ok, _} =
+        HalC2.Settings.put(
+          put_in(settings, [Access.key("providers", %{}), "antigravity"], config),
+          version
+        )
+
+      entry = %{"enabled" => true, "status" => "ready", "auth" => %{"status" => "unknown"}}
+      Antigravity.entry_fields(entry, "antigravity")
+    end
+
+    defp forget(key), do: :persistent_term.erase({HalC2.Acp, "antigravity", key})
+  end
+
   defp runnable(path) do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, "#!/bin/sh\n")

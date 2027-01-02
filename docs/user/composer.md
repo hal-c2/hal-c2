@@ -227,8 +227,8 @@ On Codex and Claude, `/goal` followed by what you want done has the agent keep w
 gets there. The thread shows the goal and where it stands.
 
 In the terminal client, the goal at the end of the thread has **Clear goal** (`^X y`), also while
-the agent works, and for a Codex goal that stopped short **Resume goal** (`^X j`), once the turn has
-ended. Both are in the command palette too.
+the agent works, and, for a goal that stopped short, **Resume goal** (`^X j`) once the turn has
+ended. Claude cannot resume a goal. Both are in the command palette too.
 
 - `/goal` alone says what the goal is, and `/goal clear` removes it.
 - Codex also takes `/goal pause` and `/goal resume`. Stopping a Codex goal pauses it.
