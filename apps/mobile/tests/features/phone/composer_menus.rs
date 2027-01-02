@@ -284,8 +284,8 @@ fn register_choices(steps: &mut Steps) {
             on_codex(world, providers)
         },
     );
-    steps.surface_step(&format!("the user chooses {Q}"), |world, c, _| {
-        if ours(world) && c[0].starts_with('/') {
+    steps.surface_step("the user chooses \"(/[^\"]*)\"", |world, c, _| {
+        if ours(world) {
             type_over(world, &c[0])?;
             return touch_row(world, &c[0]);
         }
@@ -311,7 +311,12 @@ fn register_choices(steps: &mut Steps) {
                         .is_some()
                 })
             },
-            |w| format!("60% of the limit left; the screen says: {}", screen_texts(w)),
+            |w| {
+                format!(
+                    "60% of the limit left; the screen says: {}",
+                    screen_texts(w)
+                )
+            },
         )?;
         let sent = commands_of(world, "message.dispatch")?;
         expect!(sent.is_empty(), "the MC was sent {}", show(&json!(sent)));
