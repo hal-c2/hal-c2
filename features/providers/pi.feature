@@ -1150,7 +1150,7 @@ Feature: Pi
     And the turn carries on
 
   # Upstream #23901: Pi extensions publish keyed status text, which was thrown away.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A Pi extension's status shows above the composer
     When a Pi extension sets its status "plan" to "Planning step 2 of 4"
     Then the thread shows "Planning step 2 of 4" above the composer, on the phone in its floating control
@@ -1281,9 +1281,9 @@ Feature: Pi
     And reverting the thread afterwards only offers turns Pi still has
 
   # Upstream #17851: Pi tool images and structured results are preserved. The MC stores the
-  # image with the thread and lists it in the tool item's attachments; the clients still have
-  # to draw a tool item's attachments.
-  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile @backlog-tui
+  # image with the thread and lists it in the tool item's attachments, which the terminal client
+  # draws; the desktop and the phone still have to.
+  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile
   Scenario: An image a Pi tool returns is shown as an image
     When a Pi tool returns a screenshot alongside structured results
     Then the tool call shows the screenshot as an image, not as text
@@ -1360,7 +1360,7 @@ Feature: Pi
     And the user's next Pi turn still signs in
 
   # Upstream #27397: the thinking picker was blank for a Pi model with levels but no default level.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: Pi's thinking control is named before a level is chosen
     Given a Pi model offers low, high and max thinking without a default level
     When the user picks that model
@@ -1415,14 +1415,14 @@ Feature: Pi
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
 
   # Upstream #36586: resumed threads run in the worktree after a handoff.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Pi resumes in the worktree after a handoff
     Given a thread has moved from its original checkout to a worktree
     When the user resumes the thread with Pi
     Then Pi works in that worktree
 
   # Upstream #36599: async pi-subagents workflow, chain and parallel members show as subagents.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Pi exposes members of asynchronous workflows
     When Pi starts a background workflow, chain or parallel group
     Then the thread shows each member as a subagent
@@ -1435,14 +1435,14 @@ Feature: Pi
     Then Pi uses the chosen thinking level
 
   # Upstream #26069: text generation uses the thinking level picked in Settings.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An older Pi cannot change global thinking settings during generation
     Given the configured Pi in the project is older than 0.84.3
     When the user requests text generation with a saved thinking level
     Then generation is refused with a request to update Pi
 
   # Upstream #36429: a Pi shell command records only its start and final output.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A Pi shell command records only its start and final output
     Given a running Pi command produces many partial updates
     When the command finishes
@@ -1461,7 +1461,7 @@ Feature: Pi
     Then the available preview tools appear in the results
 
   # Upstream #28557: model list loads when the server's folder has a project MCP config.
-  @backlog-desktop @backlog-mobile @backlog-tui @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Pi model discovery ignores project MCP prompts
     Given the MC started in a folder with an unapproved project MCP configuration
     When the user lists Pi models

@@ -8,6 +8,7 @@
 #   https://github.com/hal-c2/hal-c2/pull/1421 (Copilot review 5820535766: Docker Desktop's bridge, lingering)
 #   https://github.com/hal-c2/hal-c2/pull/1421 (Copilot reviews of 2026-11-09: rootless Docker, cgroup limits, unit escaping, limits only, the database URL)
 #   https://github.com/hal-c2/hal-c2/issues/1449 (rootless Docker's network namespace)
+#   https://github.com/hal-c2/hal-c2/issues/4462 (the gateway's log grew without limit)
 #   apps/server-ex/lib/hal_c2/open_shell.ex (where the gateway's files live, the owner label)
 #   apps/server-ex/lib/hal_c2/open_shell/install.ex (install, update, rollback, drain, rotate, reuse, smoke, status, uninstall)
 #   apps/server-ex/lib/hal_c2/open_shell/platform.ex (the support matrix: rootless runtimes that enforce cgroup v2 limits)
@@ -358,6 +359,15 @@ Feature: The OpenShell gateway review sandboxes run in
     Given OpenShell is installed
     When the reaper runs naming another home's OpenShell directory
     Then the reap is refused because "reaper-wrong-home"
+
+  @mc
+  Scenario: The gateway's log is kept to a limited size while the gateway runs
+    Given OpenShell is installed
+    And the gateway's log has grown past its size while the gateway writes to it
+    When the reaper runs
+    Then the log is back within its size, with its newest lines
+    And what the gateway writes next is in the log
+    And the service manager was asked nothing
 
   @mc
   Scenario: A service under this home's name that another home wrote is left alone

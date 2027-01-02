@@ -74,11 +74,14 @@ describe("effortName", () => {
     expect(named("reasoningEffort", "high")).toBe("High");
     expect(named("effort", "xhigh")).toBe("Extra High");
     expect(named("reasoning_effort", "low")).toBe("Low");
+    expect(named("thinking", "max")).toBe("Max");
   });
 
   it("names none for a model without one, and draws no control characters", () => {
     expect(effortName(null)).toBeNull();
     expect(named("fastMode", true)).toBeNull();
+    // Claude's switch, not one of Pi's levels.
+    expect(named("thinking", true)).toBeNull();
     expect(named("effort", "")).toBeNull();
     expect(named("effort", "max\u001b[2J")).not.toContain("\u001b");
   });

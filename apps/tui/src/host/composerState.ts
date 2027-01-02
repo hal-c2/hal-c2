@@ -2124,11 +2124,10 @@ export function createComposer(options: ComposerOptions): Composer {
     const pendingApprovalCount = detail ? derivePendingApprovals(detail.activities).length : 0;
     const model = activeModel();
     // An effort the prompt asks for (Ultrathink) is the one shown.
+    const unreported = detail !== null && effortUnreported(detail);
+    const levels = unreported ? null : reasoningChoicesForSelection(modelOptions, model);
     const effort =
-      promptEffort(modelOptions, model, draft.text)?.value ??
-      (detail && effortUnreported(detail)
-        ? null
-        : (reasoningChoicesForSelection(modelOptions, model)?.selectedId ?? null));
+      promptEffort(modelOptions, model, draft.text)?.value ?? levels?.selectedId ?? null;
     const readout = model && effort ? effortReadout(modelOptions, model, effort) : null;
     const effortBars =
       (options.effortDisplay?.() ?? "label") === "bars" ? (readout?.bars ?? null) : null;
@@ -2141,12 +2140,15 @@ export function createComposer(options: ComposerOptions): Composer {
             chunk(barGlyphs(effortBars.count).slice(effortBars.filled), { fg: palette.dim }),
             chunk(" ▾", { fg: palette.text }),
           )
-        : footerChip(
-            "effort",
-            // "Max (capped to Extra High)" would push the permissions off a narrow footer.
-            (readout?.label ?? effort ?? "—").replace(/ \(capped to (.+)\)$/, " → $1"),
-            { muted: !effort, dropdown: true },
-          );
+        : !effort && levels
+          ? // Nothing chosen and no default to name: the control goes by what it chooses.
+            footerChip(null, levels.label, { muted: true, dropdown: true })
+          : footerChip(
+              "effort",
+              // "Max (capped to Extra High)" would push the permissions off a narrow footer.
+              (readout?.label ?? effort ?? "—").replace(/ \(capped to (.+)\)$/, " → $1"),
+              { muted: !effort, dropdown: true },
+            );
     const interactionMode: ProviderInteractionMode = newDraft
       ? newDraft.interactionMode
       : page

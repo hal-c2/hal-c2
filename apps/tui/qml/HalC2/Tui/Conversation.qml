@@ -25,7 +25,15 @@ Rectangle {
     UpdateNotice {}
 
     Rectangle {
+        id: pane
         objectName: "conversationPane"
+        // What a short terminal has no room for is cut inside the border, not drawn over it.
+        overflow: "hidden"
+        // The rows from the top of the timeline down that no other panel under it takes.
+        readonly property int spareRows: layoutHeight - 1 - timelineView.y
+            - (scrollToEnd.visible ? 1 : 0)
+            - (planView.visible ? planView.layoutHeight : 0)
+            - (approvalsView.visible ? approvalsView.layoutHeight : 0)
         visible: !conversation.filesOpen && !conversation.spaceOpen && !conversation.diffOpen && !conversation.imageOpen
         flexDirection: "column"
         flexGrow: 1
@@ -191,6 +199,7 @@ Rectangle {
             visible: conversation.timeline.kind !== "none" && !conversation.draft
         }
         Text {
+            id: scrollToEnd
             objectName: "scrollToEnd"
             visible: timelineView.visible && timelineView.awayFromEnd
             flexShrink: 0
@@ -198,8 +207,13 @@ Rectangle {
             color: Theme.colors.accent
             onMouseDown: Qt.callLater(Shell.dispatch, "timeline.showEnd")
         }
-        PlanStatus { visible: !conversation.draft && Shell.state.planStatus !== null }
-        Approvals { visible: !conversation.draft && Shell.state.approvals.panel }
+        PlanStatus { id: planView; visible: !conversation.draft && Shell.state.planStatus !== null }
+        Approvals { id: approvalsView; visible: !conversation.draft && Shell.state.approvals.panel }
+        ExtensionStatus {
+            visible: !conversation.draft && whole > 0
+            // The conversation keeps a row of its own where there are two.
+            room: pane.spareRows > 1 ? pane.spareRows - 1 : pane.spareRows
+        }
     }
     FilesPanel {}
     FileViewer {}

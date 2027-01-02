@@ -19,9 +19,11 @@ defmodule HalC2.OpenShell.Service do
   minute (`hal-c2-openshell-<instance>-reap.timer`,
   `io.github.halc2.openshell.<instance>.reap`): OpenShell 0.1.7 has no TTL, so a
   review sandbox's lease (`HalC2.OpenShell.Review`) ends on time while the MC is
-  down too. Its units are this home's like the gateway's, and `owned/0` checks them
-  the same way. They carry this home's directories, and `--root` names its
-  OpenShell directory, which the reaper refuses to run without reaching.
+  down too. It also keeps the log both services append to within its size
+  (`HalC2.OpenShell.trim_log/2`). Its units are this home's like the gateway's, and
+  `owned/0` checks them the same way. They carry this home's directories, and
+  `--root` names its OpenShell directory, which the reaper refuses to run without
+  reaching.
 
   The service manager is driven through the same seams as `HalC2.Service`
   (`:systemctl_command`, `:launchctl_command`, `:service_platform`,
@@ -453,6 +455,7 @@ defmodule HalC2.OpenShell.Service do
   # `hal-c2-service openshell reap` from a release, `mix hal_c2.openshell reap` in
   # this checkout otherwise, with the MC's home: units get neither PATH nor a shell.
   # `--root` is this home's OpenShell directory, which the reaper checks it reaches.
+  # mix.exs answers `mix hal_c2.openshell reap` itself, from what was last compiled.
   defp reap_program do
     reap = ["reap", "--root", OpenShell.root()]
 

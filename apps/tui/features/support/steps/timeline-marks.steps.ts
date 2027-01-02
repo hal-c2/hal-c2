@@ -191,7 +191,7 @@ step(
 // --- a handoff to come -------------------------------------------------------------------
 
 /** The thread, on Codex, with the MC's accounts to pick from. */
-const openWithModels = async (ctx: TurnWorld) => {
+export const openWithModels = async (ctx: TurnWorld) => {
   prepareHost(ctx);
   await openThread(ctx, baseThread(), {
     providers: PROVIDERS,
