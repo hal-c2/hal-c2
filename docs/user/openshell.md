@@ -4,13 +4,14 @@ HAL-C2 runs the agent of every code review inside a sandbox, so that the code un
 review cannot reach your files, your credentials or the rest of your machine. Only
 with **Review trusted pull requests on this machine** on do reviews of trusted pull
 requests run outside one, and only where everyone behind the commit can write to the
-repository. The sandboxes come from
+repository. Unless you pick [another sandbox](code-review.md#reviews-in-a-sandbox) under
+**Review sandbox**, the sandboxes come from
 [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell).
 This page sets up its gateway: the MC installs it at a version HAL-C2 has checked,
 runs it as a service of your own user, and talks to it only over mutual TLS.
 
-> **A review needs the gateway.** On an MC without it, a review fails and says to
-> install it; it never runs on your machine instead.
+> **A review in OpenShell needs the gateway.** On an MC without it, a review fails and
+> says to install it; it never runs in another sandbox or on your machine instead.
 > [Code review](code-review.md#reviews-in-a-sandbox) covers what a sandboxed review
 > can reach and how it ends.
 

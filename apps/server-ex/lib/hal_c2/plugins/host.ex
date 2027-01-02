@@ -1254,14 +1254,15 @@ defmodule HalC2.Plugins.Host do
 
   @doc """
   Machine readiness for every review sandbox backend (`"os"`, `"microvm"`, `"openshell"`),
-  for plugin settings UIs.
+  for plugin settings UIs: `%{"ready" => boolean}` each, with the `"reason"` of one that
+  is not ready.
   """
   def sandbox_machines(id) do
     if permit(id, "threads:create") == :ok do
       %{
         "os" => HalC2.ReviewSandbox.machine_status("os"),
         "microvm" => HalC2.ReviewSandbox.machine_status("microvm"),
-        "openshell" => %{"ready" => HalC2.OpenShell.Review.ready?()}
+        "openshell" => HalC2.OpenShell.Review.machine_status()
       }
     else
       %{}

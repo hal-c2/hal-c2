@@ -509,8 +509,23 @@ defmodule HalC2.OpenShell.ReviewTest do
     System.delete_env("OPENAI_API_KEY")
     OpenShell.delete_state()
     assert {:error, message} = Review.open(spec(repo))
-    assert message =~ "Run `hal-c2-service openshell install`."
+    assert message =~ "Install it from Settings › Review sandboxes"
+    assert message =~ "run `hal-c2-service openshell install`."
     refute message =~ "OPENAI_API_KEY"
+
+    # The settings page says the same before a review does.
+    assert Review.machine_status() == %{"ready" => false, "reason" => message}
+  end
+
+  test "a settings page reads that review sandboxes can be made, or that the gateway is silent",
+       %{gateway: g} do
+    assert Review.machine_status() == %{"ready" => true}
+    assert Review.ready?()
+
+    FakeOpenShell.failing(g, ["Health"])
+    assert %{"ready" => false, "reason" => reason} = Review.machine_status()
+    assert reason =~ "Settings › Review sandboxes"
+    refute Review.ready?()
   end
 
   # The step most likely to break on the next OpenShell or Codex: its log says how.

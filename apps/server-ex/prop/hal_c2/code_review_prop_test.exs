@@ -4575,8 +4575,9 @@ defmodule HalC2.CodeReviewPropTest do
           # As `initial_state/0` has them.
           "reviewsPerAuthorPerDay" => 3,
           "reviewsPerRepositoryPerDay" => 2,
-          "reviewTrustedOnThisMachine" => true,
-          "sandbox" => "openshell"
+          # "sandbox" stays unset: the reviews the model sandboxes are OpenShell's, whose
+          # key they wait for.
+          "reviewTrustedOnThisMachine" => true
         }
       })
 

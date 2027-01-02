@@ -70,6 +70,8 @@ defmodule HalC2.ReviewLeaseProofTest do
       "HalC2.OpenShell.Review.opener/1" => @reads,
       "HalC2.OpenShell.Review.ready?/0" =>
         "asks whether a sandbox could open now; changes no lease, and the model's gateway is always reachable",
+      "HalC2.OpenShell.Review.machine_status/0" =>
+        "ready?/0 with why not, for Settings; changes no lease",
       "HalC2.OpenShell.Review.readiness/0" =>
         "this machine's ready?/0 for a peer; changes no lease",
       "HalC2.OpenShell.Review.machines/3" =>

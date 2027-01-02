@@ -281,20 +281,36 @@ defmodule HalC2.OpenShell.Review do
   sandbox goes to a machine of the cluster that can when this one cannot
   (HalC2Plugins.CodeReview), and Settings names those machines (`machines/1`).
   """
-  def ready? do
-    with true <- Process.whereis(__MODULE__) != nil,
+  def ready?, do: machine_status()["ready"]
+
+  @doc """
+  `ready?/0` for a settings page: `%{"ready" => true}`, or `%{"ready" => false,
+  "reason" => message}`, which says what to do before a review fails on it.
+  """
+  def machine_status do
+    with true <-
+           Process.whereis(__MODULE__) != nil ||
+             {:error, "Review sandboxes are not running on this MC."},
          :ok <- installed(),
          :ok <- Service.reaped(),
          {:ok, _disk} <- disk(),
          {:ok, conn} <- GenServer.call(__MODULE__, :conn, 10_000),
          {:ok, %{status: :healthy}} <- Client.health(conn, timeout: 3_000) do
-      true
+      %{"ready" => true}
     else
-      _ -> false
+      {:error, why} when is_binary(why) -> %{"ready" => false, "reason" => why}
+      _ -> silent()
     end
   catch
-    :exit, _ -> false
+    :exit, _ -> silent()
   end
+
+  defp silent,
+    do: %{
+      "ready" => false,
+      "reason" =>
+        "OpenShell's gateway does not answer, so no review sandbox can be made. Settings › Review sandboxes shows what is wrong."
+    }
 
   @doc """
   This machine's name and whether it can open review sandboxes now (`ready?/0`),
@@ -1413,7 +1429,7 @@ defmodule HalC2.OpenShell.Review do
 
   defp not_installed,
     do:
-      "Code reviews run in an OpenShell sandbox, and OpenShell is not installed on this MC. Settings › Review sandboxes shows what it still needs. Run `hal-c2-service openshell install`."
+      "Code reviews run in an OpenShell sandbox, and OpenShell is not installed on this MC. Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
 
   defp driver_name("claudeAgent"), do: "Claude"
   defp driver_name("codex"), do: "Codex"

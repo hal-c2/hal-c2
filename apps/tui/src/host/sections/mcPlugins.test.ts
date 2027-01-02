@@ -172,6 +172,25 @@ describe("what the code-review settings say beyond the schema", () => {
     expect(said({ provider: "claudeAgent" }, NO_FACTS)).toEqual([]);
   });
 
+  test("an unset review sandbox is OpenShell, and says when the machine has none", () => {
+    const facts: CodeReviewFacts = {
+      ...NO_FACTS,
+      providers: [
+        { instanceId: "codex", name: "Codex", models: [{}] },
+        { instanceId: "grok", name: "Grok", models: [{}], sandboxable: false },
+      ],
+      sandboxMachines: {
+        os: { ready: true },
+        openshell: { ready: false, reason: "Install it from Settings › Review sandboxes." },
+      },
+    };
+    const said = (values: Record<string, unknown>) =>
+      sandboxWarnings(values, facts).map((note) => (note.kind === "note" ? note.text : ""));
+    expect(said({ provider: "codex" })).toEqual(["Install it from Settings › Review sandboxes."]);
+    expect(said({ provider: "grok" })[0]).toContain("Pick Claude or Codex");
+    expect(said({ provider: "grok", sandbox: "os" })).toEqual([]);
+  });
+
   test("they are read once the plugin is turned on", async () => {
     const h = await opened("disabled");
     expect(h.pending("plugins.call", "settings")).toHaveLength(0);

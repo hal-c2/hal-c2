@@ -31,7 +31,7 @@ Column {
     property string problem: ""
     readonly property var watched: values.repositories ?? []
     readonly property var provider: providers.find(each => each.instanceId === values.provider) ?? null
-    readonly property string sandboxTier: values.sandbox ?? "os"
+    readonly property string sandboxTier: values.sandbox ?? "openshell"
     readonly property bool usingOpenShell: sandboxTier === "openshell"
     readonly property bool providerSandboxable: provider === null
         ? true
@@ -634,15 +634,15 @@ Column {
 
         SettingsField {
             title: qsTr("Review sandbox")
-            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent except Cursor. OpenShell runs Claude or Codex in an OpenShell container with an API key.")
+            description: qsTr("OpenShell runs Claude or Codex in an OpenShell container, with an API key or through CLIProxyAPI. OS sandbox and MicroVM are HAL-C2's built-in agent sandbox: they need Linux and CLIProxyAPI, and work with any built-in agent except Cursor.")
 
             ShellChoice {
                 objectName: "codeReviewSetting:sandbox"
                 Layout.fillWidth: true
                 options: [
+                    { value: "openshell", label: qsTr("OpenShell (Claude / Codex)") },
                     { value: "os", label: qsTr("OS sandbox (Linux Bubblewrap)") },
-                    { value: "microvm", label: qsTr("MicroVM (Linux KVM)") },
-                    { value: "openshell", label: qsTr("OpenShell (Claude / Codex)") }
+                    { value: "microvm", label: qsTr("MicroVM (Linux KVM)") }
                 ]
                 value: settings.sandboxTier
                 onPicked: value => settings.set("sandbox", value)
@@ -681,12 +681,12 @@ Column {
             font.pixelSize: Theme.type.body.size
         }
 
-        // When the chosen built-in sandbox backend is unavailable on this machine,
-        // tell the user before the first review fails on it.
+        // When this machine cannot open the chosen sandbox (OpenShell not installed, no
+        // KVM), tell the user before the first review fails on it.
         Label {
             objectName: "codeReviewSandboxMachine"
             Layout.fillWidth: true
-            visible: !settings.usingOpenShell && settings.sandboxMachine !== null && settings.sandboxMachine.ready === false && !!settings.sandboxMachine.reason
+            visible: settings.sandboxMachine !== null && settings.sandboxMachine.ready === false && !!settings.sandboxMachine.reason
             text: settings.sandboxMachine?.reason ?? ""
             color: settings.errorColor
             wrapMode: Text.Wrap

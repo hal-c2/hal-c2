@@ -1458,9 +1458,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     trust(context, true)
   end
 
-  # Saved as null, the setting goes back to its default.
+  # Saved as null, the settings go back to their defaults: every review in OpenShell.
   step "{string} keeps its default of sandboxing every review", %{args: [@id]} = context do
-    save(context, %{"reviewTrustedOnThisMachine" => nil})
+    save(context, %{"reviewTrustedOnThisMachine" => nil, "sandbox" => nil})
   end
 
   step "{string} reviews trusted pull requests on this machine", %{args: [@id]} = context do
@@ -3627,7 +3627,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     join(context, label, %{
       "repositories" => [repo],
       "activation" => "automatic",
-      "reviewTrustedOnThisMachine" => nil
+      "reviewTrustedOnThisMachine" => nil,
+      "sandbox" => nil
     })
   end
 
@@ -3636,7 +3637,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     join(context, label, %{
       "repositories" => [repo],
       "activation" => "selective",
-      "reviewTrustedOnThisMachine" => nil
+      "reviewTrustedOnThisMachine" => nil,
+      "sandbox" => nil
     })
   end
 

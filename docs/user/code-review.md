@@ -134,8 +134,9 @@ running on the old agent hits after the switch only puts that review back in
 the queue. **Review now** on a queued review starts it next, ahead of the rest
 of the queue, and ends a pause as well. Other queued reviews start oldest first.
 
-Reviews in an OpenShell sandbox wait in the queue too while their agent has no API
-key, or no CLIProxyAPI, the sandbox can use. The Reviews page says once what to set,
+Reviews in an OpenShell sandbox wait in the queue too while OpenShell cannot run
+their agent: it is not Claude or Codex, or it has no API key or CLIProxyAPI the
+sandbox can use. The Reviews page says once what to set,
 and they start by themselves when you set it or pick another agent. A review you start
 yourself meanwhile fails and says the same.
 
@@ -169,18 +170,25 @@ retried: publish it again once the limit resets.
 
 ## Reviews in a sandbox
 
-Every review runs in a sandbox. **Review sandbox** picks which: the OS sandbox, a
-microVM or OpenShell. The first two are HAL-C2's own
+Every review runs in a sandbox. **Review sandbox** picks which:
+
+| Sandbox    | Agents                             | What the MC needs                                                           |
+| ---------- | ---------------------------------- | --------------------------------------------------------------------------- |
+| OpenShell  | Claude or Codex                    | [OpenShell](openshell.md), which **Settings › Review sandboxes** installs   |
+| OS sandbox | Every built-in agent except Cursor | Linux with Bubblewrap, and the [CLIProxyAPI plugin](plugins.md#cliproxyapi) |
+| MicroVM    | Every built-in agent except Cursor | Linux with KVM, and the [CLIProxyAPI plugin](plugins.md#cliproxyapi)        |
+
+It is OpenShell until you pick another. In OpenShell, Claude or Codex needs an API key,
+or you pick **Claude via CLIProxyAPI** or **Codex via CLIProxyAPI** from that plugin.
+The OS sandbox and the microVM are HAL-C2's own
 [agent sandbox](project-settings.md#agent-sandbox), whose agent reaches its model
-through the [CLIProxyAPI plugin](plugins.md#cliproxyapi). Both need
-Linux: a Mac reviews in OpenShell, or leaves the review to a Linux machine of your
-cluster. None of the arguments,
-variables or keys you set for that agent reach the review. Cursor cannot use that
-plugin, so it cannot review in a sandbox. OpenShell needs
-[OpenShell on the MC](openshell.md), which **Settings › Review sandboxes** installs,
-and its agent must be Claude or Codex with an API key, or **Claude via CLIProxyAPI**
-or **Codex via CLIProxyAPI** from that plugin. An agent the chosen sandbox cannot run,
-or an MC that cannot make that sandbox, fails the review and says what to set up. A review never falls back to running on your machine. A sign-in
+through the plugin; none of the arguments, variables or keys you set for that agent
+reach the review. Neither runs on a Mac: it reviews in OpenShell, or, with one of them
+picked, leaves the review to a Linux machine of your cluster.
+
+An agent the chosen sandbox cannot run, or an MC that cannot make that sandbox, fails
+the review and says what to set up. A review never falls back to another sandbox, or to
+running on your machine. A sign-in
 to Claude or Codex on this machine does not reach the sandbox, so the reviews of an
 agent signed in without an API key wait until it has one: **Settings › Code review**
 says so when you pick it, and names the CLIProxyAPI plugin's provider to pick instead.

@@ -697,6 +697,30 @@ step(
   },
 );
 
+step(
+  "the user has picked no review sandbox for {string}, and OpenShell is not installed",
+  async (ctx: ReviewsWorld) => {
+    await settingsOf(
+      ctx,
+      { provider: "codex" },
+      {
+        providers: [agent("codex", "Codex")],
+        sandboxMachines: {
+          openshell: {
+            ready: false,
+            reason:
+              "OpenShell is not installed on this MC. Install it from Settings › Review sandboxes.",
+          },
+        },
+      },
+    );
+  },
+);
+
+step("they read to install OpenShell from Settings › Review sandboxes", (ctx: ReviewsWorld) => {
+  expect(words(ctx)).toContain("Install it from Settings › Review sandboxes");
+});
+
 step("{string} reviews with an agent that cannot run in a sandbox", async (ctx: ReviewsWorld) => {
   await settingsOf(
     ctx,
