@@ -316,8 +316,8 @@ Item {
         }
 
         ChartLabel {
-            // Only where it stands clear of the other two.
-            visible: firstLabel.width + width + lastLabel.width + 2 * Theme.space.lg <= parent.width
+            // Only where there is a period between the other two and it stands clear of them.
+            visible: chart.columns.length > 2 && firstLabel.width + width + lastLabel.width + 2 * Theme.space.lg <= parent.width
             anchors.horizontalCenter: parent.horizontalCenter
             text: periodLabels.label(Math.floor(chart.columns.length / 2))
             font.capitalization: Font.AllUppercase

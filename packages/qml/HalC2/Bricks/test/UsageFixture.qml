@@ -16,20 +16,15 @@ QtObject {
         return byTokens ? [gpt, opus, mystery] : [opus, gpt, mystery];
     }
 
-    function costs() {
+    // What `total` is made of: opus' $15, and for the page Codex' $5 beside
+    // it, known only as a total.
+    function costs(total) {
+        const part = (label, usd, text, unsplit) => ({ label: label, usd: usd, text: text, share: usd / total, unsplit: unsplit });
+        const rest = total > 15 ? [part("Not split", total - 15, "$5.00", true)] : [];
         return {
-            total: "$20.00",
-            byType: [
-                { label: "Input", usd: 4, text: "$4.00", share: 0.2, unsplit: false },
-                { label: "Cached input", usd: 0.004, text: "<$0.01", share: 0.0002, unsplit: false },
-                { label: "Output", usd: 11, text: "$11.00", share: 0.55, unsplit: false },
-                { label: "Not split", usd: 5, text: "$5.00", share: 0.25, unsplit: true }
-            ],
-            bySpeed: [
-                { label: "Standard speed", usd: 9, text: "$9.00", share: 0.45, unsplit: false },
-                { label: "Fast", usd: 6, text: "$6.00", share: 0.3, unsplit: false },
-                { label: "Not split", usd: 5, text: "$5.00", share: 0.25, unsplit: true }
-            ]
+            total: `$${total}.00`,
+            byType: [part("Input", 4, "$4.00", false), part("Cached input", 0.004, "<$0.01", false), part("Output", 11, "$11.00", false)].concat(rest),
+            bySpeed: [part("Standard speed", 9, "$9.00", false), part("Fast", 6, "$6.00", false)].concat(rest)
         };
     }
 
@@ -73,7 +68,7 @@ QtObject {
                 uncachedInputTokens: 1500000,
                 cacheCreationTokens: 0,
                 outputTokens: 300000,
-                costs: costs(),
+                costs: costs(20),
                 refreshing: false,
                 providers: providers(byTokens),
                 series: [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude Code" }],
@@ -102,7 +97,7 @@ QtObject {
             cacheHitRate: unpriced ? 0 : 0.6,
             tokens: unpriced ? [{ label: "Output", tokens: 500, share: 1 }] : [{ label: "Input", tokens: 300000, share: 0.303 }, { label: "Cached input", tokens: 450000, share: 0.4545 }, { label: "Output", tokens: 240100, share: 0.2425 }],
             reasoningTokens: unpriced ? 0 : 60000,
-            costs: unpriced ? null : costs(),
+            costs: unpriced ? null : costs(15),
             chart: chart([[0], [unpriced ? 0 : 15]], [[0], [unpriced ? 500 : 990100]]),
             refreshing: false
         };

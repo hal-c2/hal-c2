@@ -103,6 +103,16 @@ Item {
             compare(texts(all(page, "usageModelRow", [])[2])[1], "<0.1%");
         }
 
+        function test_the_chart_names_no_period_twice() {
+            const dates = () => texts(findChild(page, "usageChart")).filter(line => line.startsWith("Mar"));
+            compare(dates(), ["Mar 9", "Mar 10"]);
+            const usage = fixture.usage("cost");
+            const [first, last] = usage.summary.chart;
+            usage.summary.chart = [Object.assign({}, first, { key: "Mar 8", label: "Mar 8" }), first, last];
+            show(usage);
+            compare(dates(), ["Mar 8", "Mar 9", "Mar 10"]);
+        }
+
         function test_a_model_says_its_tokens_and_cost() {
             const [opus, , mystery] = all(page, "usageModelRow", []);
             compare(texts(opus), ["opus", "75.0%", "$15.00", "Claude Code · 990K tokens · 9.9K without a known price"]);
@@ -132,7 +142,7 @@ Item {
             };
             wait(0);
             compare(all(page, "usageModelRow", [])[0], row);
-            for (const line of ["Cost per million tokens", "$15.30", "Output · 60K reasoning", "Cache hit rate, of input tokens", "60.0%", "Tokens without a known price", "Cost by speed · $20.00"])
+            for (const line of ["Cost per million tokens", "$15.30", "Output · 60K reasoning", "Cache hit rate, of input tokens", "60.0%", "Tokens without a known price", "Cost by speed · $15.00"])
                 shows(row, line);
             verify(findChild(row, "usageModelTrend").visible);
             verify(!findChild(row, "usageModelNotSplit").visible);
