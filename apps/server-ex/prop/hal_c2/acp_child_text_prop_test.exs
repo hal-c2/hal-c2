@@ -363,9 +363,13 @@ defmodule HalC2.AcpChildTextPropTest do
     seen()
   end
 
-  # Killed, with no word: the next runtime starts from the last save and reads on from there.
+  # The MC killed, with no word: the next runtime starts from the last save and reads on from
+  # there. What watches the turn goes with the MC, or it would end the turn for its runtime.
   def crash do
-    kill(Process.get(:runtime))
+    HalC2.Prop.restart_service(HalC2.Orchestration.TurnWatch, fn ->
+      kill(Process.get(:runtime))
+    end)
+
     adopt()
     within(&handle(&1, :flush))
     seen()
