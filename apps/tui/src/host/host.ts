@@ -113,7 +113,13 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { forgettingDeletedThreads } from "./deletedThreads.ts";
-import { hidingTaggedThreads, mayShow, NOT_SHOWN, wholeShell } from "./hiddenThreads.ts";
+import {
+  hidingTaggedThreads,
+  mayShow,
+  namingChange,
+  NOT_SHOWN,
+  wholeShell,
+} from "./hiddenThreads.ts";
 import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { effectiveScopes } from "./sections/secrets.ts";
@@ -2801,12 +2807,28 @@ export function createHost(given: HostOptions): Host {
     });
     return dispose;
   });
+  /**
+   * Some threads may not be named any more, or may be again (`namingChange`). A page that is open
+   * is drawn afresh. What holds the titles it was opened with is closed: the user who hides a
+   * thread is about to show their screen.
+   */
+  const namesChanged = (change: "less" | "more") => {
+    if (change === "less") {
+      composer!.closeMenu();
+      threadActions.closeHidden();
+      statusLog.dispatch("status.dismiss");
+    }
+    sections!.namesChanged();
+    space.sync();
+  };
   let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
     if (store.getState().shell !== shellSeen) {
+      const change = namingChange(shellSeen, store.getState().shell);
       shellSeen = store.getState().shell;
+      if (change !== null) namesChanged(change);
       space.threadsChanged();
     }
     composer!.sync();

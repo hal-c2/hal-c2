@@ -107,7 +107,19 @@ defmodule HalC2.ThreadTagsTest do
     context = World.fork_thread(context, "Plan", "Aside", %{"sideChat" => true})
     assert tags(context, "Aside") == nil
 
+    # A client hides it by its own, which its thread's row says, and by no other.
+    named = fn ->
+      for title <- ["Aside", "Plan"],
+          do: :ok = HalC2.Streams.flush_shell(World.thread_id(context, title))
+
+      :ok = GenServer.call(HalC2.Shell, :sync)
+      assert [%{"title" => "Aside"} = aside] = World.row(context, "Plan")["sideChats"]
+      aside["tags"]
+    end
+
+    assert named.() == nil
     {:ok, _} = tag(context, "Aside", "own")
+    assert named.() == ["own"]
     context = context |> World.add_run("Aside", "completed") |> World.fork_thread("Aside", "Fork")
     assert tags(context, "Fork") == ["own", "demo"]
   end

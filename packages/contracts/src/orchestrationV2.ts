@@ -33,6 +33,7 @@ import {
   SpacePageId,
   ThreadId,
   TrimmedNonEmptyString,
+  TrimmedString,
   TurnItemId,
 } from "./baseSchemas.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -1910,6 +1911,8 @@ export const OrchestrationV2SideChatSummary = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
   createdAt: Schema.DateTimeUtc,
+  /** Its own tags, without its thread's; absent for none, and from an older MC. */
+  tags: Schema.optional(StoredThreadTags),
   /** What it waits on the user for, newest first; an answer goes to `threadId`. */
   pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
 });
@@ -2991,7 +2994,15 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     tag: ThreadTag,
-    tagged: Schema.Boolean,
+    tagged: Schema.Literal(true),
+  }),
+  // A tag over today's bounds, as an import or another version can leave, comes off too.
+  Schema.Struct({
+    type: Schema.Literal("thread.tag.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    tag: TrimmedString,
+    tagged: Schema.Literal(false),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),

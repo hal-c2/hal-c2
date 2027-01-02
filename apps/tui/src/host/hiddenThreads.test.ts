@@ -1,11 +1,12 @@
 import { expect, it } from "bun:test";
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
+import * as DateTime from "effect/DateTime";
 
 import { addThread, flush, ui } from "../../features/support/environment.ts";
 import { chooseCommand, fromMenu, listedTitles } from "../../features/support/threadUi.ts";
 import { pressKey, type World } from "../../features/support/world.ts";
 import type { TuiClient } from "../connection.ts";
-import type { TuiShellSnapshot } from "../orchestrationV2Adapter.ts";
+import { type TuiShellSnapshot, withSideChats } from "../orchestrationV2Adapter.ts";
 import type { TuiSelectState } from "./composerState.ts";
 import { hidingTaggedThreads, mayShow, wholeShell } from "./hiddenThreads.ts";
 
@@ -122,6 +123,32 @@ it("decides again only for a change of the list or of what is hidden", () => {
   set(false);
   expect(seen).toHaveLength(2);
   expect(ids(seen.at(-1))).toEqual(["open", "secret", "theirs"].slice(0, 2));
+});
+
+it("hides a side chat by its own tag, and not what its thread's row says of it", () => {
+  const { seen, list, set } = mc();
+  const asks = [{ id: "r", kind: "command_approval", createdAt: DateTime.makeUnsafe(0) }];
+  const chat = (threadId: string, tags?: string[]) => ({
+    threadId,
+    title: threadId,
+    createdAt: DateTime.makeUnsafe(0),
+    ...(tags ? { tags } : {}),
+  });
+  const rows = (tags?: string[]) =>
+    withSideChats(
+      { id: "open", projectId: "p" } as never,
+      [
+        { ...chat("aside", tags), pendingRuntimeRequests: asks },
+        { ...chat("other"), pendingRuntimeRequests: [] },
+      ] as never,
+    );
+  set(true);
+  list({ threads: rows(["demo"]) });
+  expect(ids(seen.at(-1))).toEqual(["open", "other"]);
+  expect(seen.at(-1)!.threads[0]!.sideChatRequest).toBeUndefined();
+  list({ threads: rows() });
+  expect(ids(seen.at(-1))).toEqual(["open", "aside", "other"]);
+  expect(seen.at(-1)!.threads[0]!.sideChatRequest?.threadId).toBe("aside");
 });
 
 it("leaves out a pull request's threads that are hidden or not loaded", async () => {

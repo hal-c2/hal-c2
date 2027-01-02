@@ -474,6 +474,8 @@ export function withSideChats(
       ...(openRequests.length === 0 ? {} : { openRequests }),
       hasActionableProposedPlan: false,
       backgroundLiveness: null,
+      // Its own: what its thread is tagged with hides it too (`visibleThreads`).
+      ...(chat.tags?.length ? { tags: chat.tags } : {}),
       ...(thread.machine === undefined ? {} : { machine: thread.machine }),
     };
   });

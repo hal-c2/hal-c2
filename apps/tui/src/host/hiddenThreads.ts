@@ -24,6 +24,25 @@ export const mayShow = (shell: TuiShellSnapshot | null, threadId: string): boole
 export const NOT_SHOWN = "That thread is not shown while tagged threads are hidden.";
 
 /**
+ * What a change of the list changed of what may be named: "less" when something a page, a menu
+ * or an overlay may have on screen may not be named any more, "more" when something may be again,
+ * else null. What a surface does not draw from the list itself goes by this, never by every list.
+ */
+export function namingChange(
+  before: TuiShellSnapshot | null,
+  after: TuiShellSnapshot | null,
+): "less" | "more" | null {
+  if (before === null || after === null || (!before.whole && !after.whole)) return null;
+  if (!before.whole) return "less";
+  if (!after.whole) return "more";
+  const idsOf = (shell: TuiShellSnapshot) => new Set<string>(shell.threads.map(({ id }) => id));
+  const [was, is] = [idsOf(before), idsOf(after)];
+  // A thread that is new, or gone altogether, is no news of hiding.
+  if (after.whole.threads.some(({ id }) => was.has(id) && !is.has(id))) return "less";
+  return before.whole.threads.some(({ id }) => is.has(id) && !was.has(id)) ? "more" : null;
+}
+
+/**
  * `client`, with the threads its machines' settings hide left out of the list and of a pull
  * request's threads. It is decided once per change of the list or of those settings.
  */
@@ -48,7 +67,16 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     if (threads === shell.threads && !isHiding(hiddenTags)) return shell;
     // How many older threads the MC left out says how many are hidden, and nobody can tell which.
     const { settledLeftOut: _, ...rest } = shell;
-    return { ...rest, threads, whole: shell };
+    const ids = new Set<string>(threads.map(({ id }) => id));
+    return {
+      ...rest,
+      // Nor does a thread say that a side chat of it that is hidden asks something.
+      threads: threads.map((thread) => {
+        const { sideChatRequest, ...row } = thread;
+        return sideChatRequest && !ids.has(sideChatRequest.threadId) ? row : thread;
+      }),
+      whole: shell,
+    };
   };
   const tell = () => {
     if (last === null) return;

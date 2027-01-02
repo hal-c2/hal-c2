@@ -201,8 +201,8 @@ import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import type { CopiedImage } from "./copiedImages.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
-import { wholeShell } from "./hiddenThreads.ts";
-import { linkedThreads } from "./linkedThread.ts";
+import { mayShow, wholeShell } from "./hiddenThreads.ts";
+import { HIDDEN_LINK, linkedThreads } from "./linkedThread.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
@@ -1681,6 +1681,9 @@ export function createComposer(options: ComposerOptions): Composer {
   /** A hidden thread's too: what was sent to it, and its draft, go on. */
   const rowOf = (threadId: string) =>
     wholeShell(store.getState().shell)?.threads.find((thread) => thread.id === threadId);
+  /** The row a user sees, for what they choose or read: none for a thread that is hidden. */
+  const shownRow = (threadId: string) =>
+    store.getState().shell?.threads.find((thread) => thread.id === threadId);
   /** The machine of the selected thread while it is away; null when it can be reached. */
   const awayMachine = (): string | null => {
     const { selection } = store.getState();
@@ -2240,14 +2243,18 @@ export function createComposer(options: ComposerOptions): Composer {
       label: modelChip(model),
     }));
     const elsewhere = threadsElsewhere(draft, promptMachine());
+    const { shell } = store.getState();
     const contexts = (draft.contexts ?? []).map((record) => {
+      const unnamed = record.kind === "thread" && !mayShow(shell, record.threadId);
       const away = elsewhere.find((thread) => thread === record);
       return {
         id: record.contextId as string,
         kind: record.kind as string,
-        label: away
-          ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
-          : clip(record.label, 32),
+        label: unnamed
+          ? HIDDEN_LINK
+          : away
+            ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
+            : clip(record.label, 32),
       };
     });
     const citations = (draft.citations ?? []).map(({ id, citation }) => ({
@@ -2287,7 +2294,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const asked = detail ? childRequestOf(detail.id) : undefined;
     const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
     const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
-    const besideAsks = !asked && detail ? rowOf(detail.id)?.sideChatRequest : undefined;
+    const besideAsks = !asked && detail ? shownRow(detail.id)?.sideChatRequest : undefined;
     const childRequest =
       (besideAsks && {
         text: `Side chat needs ${besideAsks.kind === "approval" ? "approval" : "an answer"}`,
@@ -5978,7 +5985,7 @@ export function createComposer(options: ComposerOptions): Composer {
           })),
         onChoose: (value) => {
           const picked = value.startsWith(THREAD_VALUE)
-            ? rowOf(value.slice(THREAD_VALUE.length))
+            ? shownRow(value.slice(THREAD_VALUE.length))
             : undefined;
           const key = target();
           if (picked && key && referenceThread(key, picked)) {
