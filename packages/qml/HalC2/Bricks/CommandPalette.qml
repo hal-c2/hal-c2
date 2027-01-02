@@ -349,6 +349,10 @@ Popup {
 
                 anchors.centerIn: parent
                 visible: list.count === 0
+                // A phone's palette is narrower than some of these.
+                width: Math.min(implicitWidth, list.width)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
                 text: PaletteModel.emptyText
                 color: Theme.palette.color("textMuted", "#a1a1aa")
                 font.pixelSize: Theme.type.body.size

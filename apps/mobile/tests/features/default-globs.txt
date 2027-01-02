@@ -188,12 +188,21 @@ mobile/gestures.feature:Long pressing an archived thread offers to unarchive or 
 mobile/gestures.feature:Swiping from the edge goes back to the previous screen
 mobile/gestures.feature:Back closes a thread's menu before it leaves the screen under it*
 mobile/gestures.feature:Back over a dialog with no back of its own stays on the thread
+mobile/gestures.feature:Back over the rename dialog asked for on the home screen stays on the thread
 mobile/gestures.feature:An environment without settling offers archive in the long-press menu
 mobile/gestures.feature:The long-press menu of a settled thread leaves out the moves that do not apply*
 mobile/gestures.feature:A diagonal swipe opens thread actions on Android
 mobile/home-and-thread-list.feature
 mobile/review-and-diffs.feature
 mobile/composer.feature
+mobile/new-task.feature:Projects are searched by name or folder
+mobile/new-task.feature:A project search with no match says so
+mobile/new-task.feature:A branch checked out in another worktree starts the task there
+mobile/new-task.feature:A branch that is not checked out anywhere is switched to when the task is started in the project folder
+mobile/new-task.feature:A branch that cannot be switched to is not chosen
+mobile/new-task.feature:A task cannot be started until it can be sent*
+mobile/new-task.feature:New thread starts in the project the user is working in*
+mobile/new-task.feature:Backing out of the first project picker closes the draft
 mobile/navigation-and-deep-links.feature
 mobile/offline-and-lifecycle.feature
 mobile/tablet-and-hardware-keyboard.feature

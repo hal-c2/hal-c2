@@ -429,6 +429,30 @@ fn a_command_that_fails_says_so() {
     assert_eq!(toast["description"], "no");
 }
 
+/// A search that matches none of a menu's choices is told so in the menu's
+/// words, and in the palette's own again once the menu is left.
+#[test]
+fn a_menu_says_what_a_search_of_it_did_not_find() {
+    let (hub, _dir) = hub(&[]);
+    let commands = Commands::of(&hub.engine);
+    commands.add_menu(&hub.engine, "test.menu", "Pick one", |_| {
+        vec![Choice::new("a", "First", |_| {})]
+    });
+    commands.set_no_match("test.menu", "No matching picks.");
+    commands.run(&hub.engine, "test.menu");
+    type_query(&hub, "fir");
+    assert_eq!(row_count(&hub), 1);
+    assert_eq!(prop_text(&hub, "emptyText"), "");
+    type_query(&hub, "zzz");
+    assert_eq!(row_count(&hub), 0);
+    assert_eq!(prop_text(&hub, "emptyText"), "No matching picks.");
+
+    type_query(&hub, "");
+    assert_eq!(invoke(&hub, "leaveSubmenu", &[]), Value::Bool(true));
+    type_query(&hub, ">zzz");
+    assert_eq!(prop_text(&hub, "emptyText"), "No matching actions.");
+}
+
 #[test]
 fn a_menu_opens_its_choices_and_backspace_leaves_it() {
     let (hub, _dir) = hub(&[]);

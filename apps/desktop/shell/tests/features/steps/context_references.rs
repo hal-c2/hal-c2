@@ -140,7 +140,7 @@ fn announce(mc: &mut FakeMc) {
     }
 }
 
-fn publish(world: &mut World) -> Outcome {
+pub fn publish(world: &mut World) -> Outcome {
     announce(&mut world.mc);
     world.sync()
 }
@@ -166,7 +166,12 @@ fn read_folders_when_asked(mc: &mut FakeMc) {
     });
 }
 
-fn ensure_provider(world: &mut World) -> Outcome {
+/// Whether the scenario's provider was announced.
+pub fn provider_published(world: &mut World) -> bool {
+    refs(world).published
+}
+
+pub fn ensure_provider(world: &mut World) -> Outcome {
     if refs(world).published {
         Ok(())
     } else {
@@ -174,7 +179,7 @@ fn ensure_provider(world: &mut World) -> Outcome {
     }
 }
 
-fn add_skill(world: &mut World, name: &str, more: Value) {
+pub fn add_skill(world: &mut World, name: &str, more: Value) {
     let mut skill = json!({"name": name, "enabled": true});
     if let (Some(into), Some(extra)) = (skill.as_object_mut(), more.as_object()) {
         for (key, value) in extra {
@@ -184,7 +189,7 @@ fn add_skill(world: &mut World, name: &str, more: Value) {
     refs(world).skills.push(skill);
 }
 
-fn add_command(world: &mut World, name: &str) {
+pub fn add_command(world: &mut World, name: &str) {
     refs(world)
         .commands
         .push(json!({"name": name, "description": format!("Run {name}")}));

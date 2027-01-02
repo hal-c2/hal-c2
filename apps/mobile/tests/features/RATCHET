@@ -302,15 +302,32 @@ mobile/composer.feature: A message sent while the agent works can run later, ste
 mobile/composer.feature: A message the MC rejects says why in the thread
 mobile/composer.feature: A message whose context is too large is not sent
 mobile/composer.feature: A message with more attachments than one message can carry is not sent
+mobile/composer.feature: A model picked in the model control applies at once
 mobile/composer.feature: A model that has not been set up cannot be sent to
 mobile/composer.feature: A queue held after a restart is resumed from the queued messages
 mobile/composer.feature: A queue held with only the agent's own wakes can be resumed on the phone
 mobile/composer.feature: A queued message cannot be saved empty
 mobile/composer.feature: A queued message edit does not come back after the app restarts
+mobile/composer.feature: A queued message that is being edited cannot be edited or steered again
 mobile/composer.feature: A queued message that starts running while it is edited keeps the edit when the draft was empty
+mobile/composer.feature: A skill is found by its name, its display name or its description
+mobile/composer.feature: A skill offered among the slash commands is named as a skill
+mobile/composer.feature: A thread an agent started can be referenced from the composer
 mobile/composer.feature: A usage limit is explained above the composer
 mobile/composer.feature: An agent that cannot take a steer is only offered the queue
+mobile/composer.feature: Another thread or a pull request is attached as context from the composer
+mobile/composer.feature: Choosing a built-in command changes the thread instead of sending [/default, the thread switches back to building]
+mobile/composer.feature: Choosing a built-in command changes the thread instead of sending [/model, the user is asked to choose a model]
+mobile/composer.feature: Choosing a built-in command changes the thread instead of sending [/plan, the thread switches to planning]
+mobile/composer.feature: Choosing the usage limits command opens the limits instead of sending
 mobile/composer.feature: Dismissing the keyboard keeps the draft
+mobile/composer.feature: Each skill is offered once, and only if it is enabled and the user may run it
+mobile/composer.feature: Managing the queue closes once nothing is waiting
+mobile/composer.feature: Plan and default commands are not offered for an agent without plan mode
+mobile/composer.feature: Provider commands are offered only at the start of a message [/compact, the provider command "compact" is offered]
+mobile/composer.feature: Provider commands are offered only at the start of a message [please /compact, no provider command is offered]
+mobile/composer.feature: Provider commands are offered only at the start of a message [please /model, the built-in model command is offered]
+mobile/composer.feature: Sending with a model the project turned off keeps the message
 mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [FUTO, a new thread with no project]
 mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [Gboard, a saved draft reopened from the thread list]
 mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [HeliBoard, a new thread with no project]
@@ -325,6 +342,8 @@ mobile/composer.feature: The user edits a queued message before it runs
 mobile/composer.feature: The user picks the model's other options from the composer
 mobile/composer.feature: The user removes an attachment from the draft
 mobile/composer.feature: The user stops the agent from the composer
+mobile/composer.feature: Typing a trigger offers matching items to insert [$, skills]
+mobile/composer.feature: Typing a trigger offers matching items to insert [/, commands]
 mobile/composer.feature: Typing after dictation reaches the draft
 mobile/files.feature: A file opens in the view that suits it [demo.mp4, preview]
 mobile/files.feature: A file opens in the view that suits it [index.html, preview]
@@ -358,6 +377,7 @@ mobile/gestures.feature: Archiving is refused while the agent is working
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the archived threads, the list of settings shows]
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the thread list, the phone leaves the app]
 mobile/gestures.feature: Back over a dialog with no back of its own stays on the thread
+mobile/gestures.feature: Back over the rename dialog asked for on the home screen stays on the thread
 mobile/gestures.feature: Backing out of the snooze choice leaves the thread alone
 mobile/gestures.feature: Deleting from the long-press menu asks first
 mobile/gestures.feature: Every thread's menu offers Archive
@@ -403,6 +423,16 @@ mobile/home-and-thread-list.feature: The user narrows the list to one project an
 mobile/home-and-thread-list.feature: The user unarchives a thread from the phone
 mobile/navigation-and-deep-links.feature: A bare app link does not reset where the user was
 mobile/navigation-and-deep-links.feature: Opening a thread keeps the home screen one step back
+mobile/new-task.feature: A branch checked out in another worktree starts the task there
+mobile/new-task.feature: A branch that cannot be switched to is not chosen
+mobile/new-task.feature: A branch that is not checked out anywhere is switched to when the task is started in the project folder
+mobile/new-task.feature: A project search with no match says so
+mobile/new-task.feature: A task cannot be started until it can be sent [a new worktree is chosen with no base branch]
+mobile/new-task.feature: A task cannot be started until it can be sent [the prompt holds only spaces]
+mobile/new-task.feature: A task cannot be started until it can be sent [the task is already being sent]
+mobile/new-task.feature: Backing out of the first project picker closes the draft
+mobile/new-task.feature: New thread starts in the project the user is working in [the user has not opened or chosen a project on the phone, the project picker opens]
+mobile/new-task.feature: Projects are searched by name or folder
 mobile/notifications.feature: A card that needs the user offers the action that answers it [is asking the user a question, Answer]
 mobile/notifications.feature: A card that needs the user offers the action that answers it [is waiting for approval, Approve]
 mobile/notifications.feature: A finished activity card can be swiped away and has no buttons

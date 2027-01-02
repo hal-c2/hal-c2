@@ -760,7 +760,7 @@ Feature: Writing to an agent from a phone
     When the user drops a picture or text onto it
     Then the draft is unchanged
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: Typing a trigger offers matching items to insert
     When the user types "<trigger>" in the composer
     Then the user is offered matching <items>
@@ -769,6 +769,10 @@ Feature: Writing to an agent from a phone
       | trigger | items         |
       | /       | commands      |
       | $       | skills        |
+
+    @backlog
+    Examples:
+      | trigger | items         |
       | @       | files         |
       | #       | pull requests |
 
@@ -795,7 +799,7 @@ Feature: Writing to an agent from a phone
     Then the card can grow to all the room below the header
     And it shrinks with the keyboard as the keyboard rises
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: Provider commands are offered only at the start of a message
     When the user types "<typed>" in the composer
     Then <outcome>
@@ -823,20 +827,20 @@ Feature: Writing to an agent from a phone
       | usage-limits |
       | feedback     |
 
-  @backlog @mobile
+  @mobile
   Scenario: Plan and default commands are not offered for an agent without plan mode
     Given the selected agent has no separate plan mode
     When the user types "/p" in the composer
     Then "/plan" and "/default" are not offered
     And "/model" is still offered
 
-  @mobile @priority-high @backlog-mobile
+  @mobile @priority-high
   Scenario: Another thread or a pull request is attached as context from the composer
     Given the environment has the thread "Auth refactor"
     When the user chooses "Auth refactor" after typing "@" in the composer
     Then the draft references "Auth refactor" and carries it as context
 
-  @backlog @mobile
+  @mobile
   Scenario: A thread an agent started can be referenced from the composer
     Given an agent started the thread "Review: auth" whose id holds characters a reference cannot
     When the user chooses "Review: auth" after typing "@" in the composer
@@ -863,7 +867,7 @@ Feature: Writing to an agent from a phone
     Then the draft references "Auth refactor" again
     And no new context item is added
 
-  @backlog @mobile
+  @mobile
   Scenario: Choosing the usage limits command opens the limits instead of sending
     Given the selected agent has limits that HAL-C2 can show
     When the user chooses "/usage-limits"
@@ -877,7 +881,7 @@ Feature: Writing to an agent from a phone
     When the user opens the usage limits from the composer
     Then the user can close the usage limits without closing the keyboard first
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: Choosing a built-in command changes the thread instead of sending
     Given the Build and Plan toggle setting is on
     When the user chooses the built-in command "<command>" from the composer
@@ -890,7 +894,7 @@ Feature: Writing to an agent from a phone
       | /default | the thread switches back to building     |
       | /model   | the user is asked to choose a model      |
 
-  @backlog @mobile
+  @mobile
   Scenario: A skill offered among the slash commands is named as a skill
     Given the provider offers the skill "review"
     When the user types "/skill" in the composer
@@ -898,7 +902,7 @@ Feature: Writing to an agent from a phone
     When the user chooses it
     Then the draft references the skill "review"
 
-  @backlog @mobile
+  @mobile
   Scenario: Each skill is offered once, and only if it is enabled and the user may run it
     Given the provider reports the skill "review" from two places
     And the provider reports a disabled skill "old-review" and a skill "internal" the user may not run
@@ -906,7 +910,7 @@ Feature: Writing to an agent from a phone
     Then "review" is offered once
     And "old-review" and "internal" are not offered
 
-  @backlog @mobile
+  @mobile
   Scenario: A skill is found by its name, its display name or its description
     Given the provider offers the skill "lint-fix" described as "Tidy the changed files"
     When the user types "$tidy" in the composer
@@ -993,7 +997,7 @@ Feature: Writing to an agent from a phone
 
   # Upstream #17879: a project can turn a provider off apart from its environment. The MC refuses
   # the message and the phone shows its reason (#1261).
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Sending with a model the project turned off keeps the message
     Given the thread's project turned off the provider of its selected model
     When the user sends "add a test"
@@ -1040,7 +1044,7 @@ Feature: Writing to an agent from a phone
     Then the user is told usage limits are unavailable
     And the user is told this provider does not currently report limits
 
-  @backlog @mobile
+  @mobile
   Scenario: A queued message that is being edited cannot be edited or steered again
     Given the agent is working and "also update docs" is queued
     And the user is editing "also update docs" in the composer
@@ -1048,7 +1052,7 @@ Feature: Writing to an agent from a phone
     Then "also update docs" is marked as being edited
     And it cannot be edited or steered until the edit ends
 
-  @backlog @mobile
+  @mobile
   Scenario: Managing the queue closes once nothing is waiting
     Given the agent is working and "also update docs" is queued
     And the user has the queued messages open
@@ -1083,7 +1087,7 @@ Feature: Writing to an agent from a phone
 
   # The older phone app's sheet applied nothing until it was saved. Here each choice applies as it
   # is made, with nothing to save or cancel (#1261).
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A model picked in the model control applies at once
     Given the composer is using "Sonnet"
     When the user picks "Opus" in the model control

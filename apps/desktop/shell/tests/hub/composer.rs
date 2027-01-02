@@ -742,6 +742,38 @@ fn add_terminal_contexts(hub: &Hub, count: usize, text: &str) {
     }
 }
 
+// Choosing "/usage-limits" once left it in the text, to be sent as well.
+#[test]
+fn choosing_usage_limits_from_the_menu_shows_them_and_empties_the_draft() {
+    let hub = on_threads(&["t1"]);
+    publish_providers(
+        &hub,
+        vec![json!({
+            "instanceId": "codex", "driver": "codex", "enabled": true, "status": "ready",
+            "models": [{"slug": "gpt-a", "name": "gpt-a", "isDefault": true}],
+            "slashCommands": [{"name": "usage-limits", "description": "Show usage limits"}],
+            "usageLimits": {"checkedAt": AT, "windows": [{
+                "id": "five-hour", "kind": "session", "label": "5-hour", "usedPercent": 40.0,
+                "resetsAt": "2099-01-01T00:00:00Z", "windowDurationMins": 300,
+            }]},
+        })],
+    );
+    hub.dispatch(
+        "composer.text.set",
+        json!({"target": "env-1:t1", "text": "/usage", "cursor": 6}),
+    );
+    assert_eq!(hub.published("composer")["usageLimits"], Json::Null);
+    hub.dispatch(
+        "composer.suggest.select",
+        json!({"id": "provider-slash-command:codex:usage-limits"}),
+    );
+    let composer = hub.published("composer");
+    assert!(composer["usageLimits"].is_object(), "{composer}");
+    assert_eq!(composer["text"], "");
+    assert_eq!(draft(&hub, "t1"), "");
+    assert!(commands(&hub).is_empty());
+}
+
 #[test]
 fn a_message_with_more_than_100_attachments_is_not_sent() {
     let hub = on_threads(&["t1"]);

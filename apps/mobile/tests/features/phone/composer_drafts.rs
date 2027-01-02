@@ -30,23 +30,23 @@ struct OtherDraft(String);
 
 /// The skill the menu's row was found to show (a World part).
 #[derive(Default)]
-struct OfferedRow(String);
+pub(crate) struct OfferedRow(pub(crate) String);
 
 /// Whether the phone draws the suggestion menu over the composer.
-fn menu_drawn(world: &World) -> bool {
+pub(crate) fn menu_drawn(world: &World) -> bool {
     world
         .find("suggestionsPopover")
         .is_some_and(|menu| world.flag(menu, "visible"))
 }
 
-fn suggestions(world: &World) -> Vec<Value> {
+pub(crate) fn suggestions(world: &World) -> Vec<Value> {
     composer(world)["suggestions"]
         .as_array()
         .cloned()
         .unwrap_or_default()
 }
 
-fn menu_said(world: &World) -> String {
+pub(crate) fn menu_said(world: &World) -> String {
     format!(
         "the menu is drawn: {}; the screen says: {}",
         menu_drawn(world),

@@ -66,7 +66,7 @@ fn codex(id: &str, name: &str, limits: Option<Value>) -> Value {
 
 /// Codex with a subscription's windows and the command; Antigravity with
 /// neither.
-fn providers(world: &World) -> Vec<Value> {
+pub fn providers(world: &World) -> Vec<Value> {
     vec![
         codex("codex", "Codex", Some(limits(world, 40.0))),
         antigravity(),

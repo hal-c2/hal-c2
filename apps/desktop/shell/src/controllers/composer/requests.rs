@@ -874,9 +874,17 @@ impl Composer {
 
     /// "/usage-limits" shows the provider's limits above the composer.
     pub(super) fn slash_usage_limits(&mut self, engine: &Engine, target: &str, text: &str) -> bool {
-        if !matches(&SLASH_USAGE_LIMITS, text.trim()) {
+        if !matches(&SLASH_USAGE_LIMITS, text.trim()) || !self.show_usage_limits(engine, target) {
             return false;
         }
+        self.set_text_end(engine, target, "");
+        self.publish(engine);
+        true
+    }
+
+    /// Puts the provider's limits above the composer; false where the
+    /// environment offers none to show.
+    fn show_usage_limits(&mut self, engine: &Engine, target: &str) -> bool {
         let selection = self.selection(engine, target);
         // Offered by the environment only where there are limits to show.
         let Some(instance) = self.instance_of(&selection).filter(|i| {
@@ -900,8 +908,6 @@ impl Composer {
             &list("usageLimitSources"),
         );
         self.usage_limits.insert(target.to_owned(), limits);
-        self.set_text_end(engine, target, "");
-        self.publish(engine);
         true
     }
 
@@ -1542,6 +1548,13 @@ impl Composer {
             return false;
         };
         let mut replacement = chosen.replacement;
+        // Chosen, "/usage-limits" shows them at once, as sending it does.
+        if chosen.kind == "provider-slash-command"
+            && chosen.label == "/usage-limits"
+            && self.show_usage_limits(engine, target)
+        {
+            replacement = String::new();
+        }
         if chosen.kind == "thread" {
             // The draft carries the thread as context; the text names it
             // with the record's link. Choosing it again reuses the same

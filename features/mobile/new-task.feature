@@ -60,13 +60,13 @@ Feature: Starting a task from a phone
       | apps/server in a repository from github.com/acme/shop | acme/shop   |
       | plain-notes, which is not a repository                 | plain-notes |
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: Projects are searched by name or folder
     Given "My MacBook" has the projects "shop" in "~/code/shop" and "docs" in "~/work/handbook"
     When the user searches the projects for "handbook"
     Then only "docs" is listed
 
-  @backlog @mobile
+  @mobile
   Scenario: A project search with no match says so
     When the user searches the projects for "zzz"
     Then the user is told no projects match
@@ -129,7 +129,7 @@ Feature: Starting a task from a phone
     Then the photo stays in the task
     And the photo is uploaded to "Office Mac"
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A branch checked out in another worktree starts the task there
     Given "feature/search" is checked out in another worktree of "shop"
     When the user chooses "feature/search" as the task's branch
@@ -165,14 +165,14 @@ Feature: Starting a task from a phone
     Then the user is told to choose another branch or start in a new worktree
     And the task keeps the branch it had
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario: A branch that is not checked out anywhere is switched to when the task is started in the project folder
     Given "feature/search" is not checked out anywhere
     When the user chooses "feature/search" as the task's branch
     Then the project folder is switched to "feature/search"
     And the task will run on it
 
-  @backlog @mobile
+  @mobile
   Scenario: A branch that cannot be switched to is not chosen
     Given switching "shop" to "feature/search" fails with "local changes would be overwritten"
     When the user chooses "feature/search" as the task's branch
@@ -269,7 +269,7 @@ Feature: Starting a task from a phone
     Then the user is told the task could not be queued and why
     And the draft is kept in the editor
 
-  @backlog @mobile @priority-high
+  @mobile @priority-high
   Scenario Outline: A task cannot be started until it can be sent
     Given the user is writing a new task in "shop"
     When <situation>
@@ -278,11 +278,15 @@ Feature: Starting a task from a phone
     Examples:
       | situation                                               |
       | the prompt holds only spaces                            |
-      | no model is chosen                                      |
       | a new worktree is chosen with no base branch           |
+      | the task is already being sent                          |
+
+    @backlog
+    Examples:
+      | situation                                               |
+      | no model is chosen                                      |
       | a pasted text is still being turned into an attachment  |
       | the voice input is still being transcribed              |
-      | the task is already being sent                          |
 
   # Upstream #17409: a photo shared to the app could not start a task until text was typed,
   # and a task with only a photo stayed in the outbox.
@@ -341,7 +345,7 @@ Feature: Starting a task from a phone
 # Upstream #24741: New thread starts in the current or last project, else the picker.
 Rule: New thread starts in the project the user is working in
 
-  @backlog @mobile
+  @mobile
   Scenario Outline: New thread starts in the project the user is working in
     Given <where>
     When the user starts a new thread from the thread list
@@ -349,10 +353,14 @@ Rule: New thread starts in the project the user is working in
 
     Examples:
       | where                                                                  | result                                           |
+      | the user has not opened or chosen a project on the phone               | the project picker opens                         |
+
+    @backlog
+    Examples:
+      | where                                                                  | result                                           |
       | the user is in a thread of "shop"                                      | the new task's draft is in "shop"                |
       | the user is in a subagent or archived thread of "shop"                 | the new task's draft is in "shop"                |
       | the user is in no thread and last opened a thread of "docs" on the phone | the new task's draft is in "docs"              |
-      | the user has not opened or chosen a project on the phone               | the project picker opens                         |
 
   @backlog @mobile @priority-low
   Scenario: Turning off Use last project always opens the project picker
@@ -362,7 +370,7 @@ Rule: New thread starts in the project the user is working in
     Then the project picker opens
     And "Use last project" stays on for the user's other phones
 
-  @backlog @mobile @priority-low
+  @mobile @priority-low
   Scenario: Backing out of the first project picker closes the draft
     Given the project picker opened for a new thread
     When the user backs out of it without choosing

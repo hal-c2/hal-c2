@@ -314,6 +314,14 @@ Feature: Touch gestures on a phone
     When the user presses the phone's Back
     Then the app is still in front and the same thread is still the screen under it
 
+  # Rename in the list's menu opens the thread, with the dialog over it.
+  @mobile @priority-high
+  Scenario: Back over the rename dialog asked for on the home screen stays on the thread
+    Given a thread is shown in the thread list
+    And the user is renaming it in a dialog over the thread
+    When the user presses the phone's Back
+    Then the app is still in front and the same thread is still the screen under it
+
   @backlog @mobile
   Scenario: A thread chosen while the back swipe is still finishing opens
     Given the user is swiping back from a thread to the home screen

@@ -817,6 +817,12 @@ fn add_commands(engine: &Engine) {
         "thread.newIn",
         &["new thread", "project", "pick", "choose", "select"],
     );
+    for menu in ["thread.newIn", "draft.moveTo"] {
+        commands.set_no_match(
+            menu,
+            "No matching projects. Try a different name or folder.",
+        );
+    }
 }
 
 /// "New thread in <project>", naming where it starts, while the window
