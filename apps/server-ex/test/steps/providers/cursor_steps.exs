@@ -2250,7 +2250,8 @@ defmodule HalC2.Steps.Providers.Cursor do
     context
   end
 
-  step ~r/^the child thread shows the (.+)$/, %{args: [tool_name]} = context do
+  step ~r/^the child thread shows the (directory listing|lint check|MCP tool call)$/,
+       %{args: [tool_name]} = context do
     sub = subagent_of(context, "Variant")
 
     found =

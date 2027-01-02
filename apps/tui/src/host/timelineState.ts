@@ -116,7 +116,7 @@ import {
   type StyledText,
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
-import { callInputRows } from "./callInput.ts";
+import { callDetailRows, callInputRows } from "./callInput.ts";
 import { compactingLabel, HANDOFF_PENDING, IDLE_COMPACTING } from "../timelineMarks.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
@@ -3004,6 +3004,8 @@ function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   }
+  if (item?.type === "todo_list" && Array.isArray(item.steps) && item.steps.length > 0)
+    return todoLines(entry.id, item.steps, text, ctx);
   if (item?.type === "notification" && typeof item.prompt === "string") {
     const id = entry.id;
     const head = line(text, "timeline.message.toggle", { id });
@@ -3016,6 +3018,34 @@ function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
     ];
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
+}
+
+/**
+ * The agent's step list, whose row opens into its steps: one that is done shows only here. A
+ * step is done or not: the list above the prompt says which one the agent is at.
+ */
+function todoLines(
+  id: string,
+  steps: ReadonlyArray<{ readonly text: string; readonly status: string }>,
+  text: StyledText,
+  { palette, view, width }: RowContext,
+): TimelineLine[] {
+  const head = line(text, "timeline.message.toggle", { id });
+  if (!view.expandedMessages.has(id)) return [head];
+  return [
+    head,
+    ...steps.map((step) => {
+      const done = step.status === "completed";
+      return line(
+        styled(
+          chunk(`    ${done ? STATUS_ICONS.success.glyph : "○"} `, {
+            fg: done ? palette.success : palette.dim,
+          }),
+          chunk(clip(oneLine(step.text), Math.max(8, width - 8)), { fg: palette.dim }),
+        ),
+      );
+    }),
+  ];
 }
 
 /** The box of what an entry thought; nothing when the provider gave no words. */
@@ -3088,7 +3118,9 @@ function openedCallLines(
     ctx.palette,
     text.chunks.map((part) => part.text).join(""),
   );
-  if (empty && images.length === 0 && !working && given.length === 0) return [line(text)];
+  const details = callDetailRows(item, Math.max(8, ctx.width - 6), ctx.codeColours, ctx.palette);
+  if (empty && images.length === 0 && !working && given.length + details.length === 0)
+    return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
   const body =
     printedRows(output, ctx) ?? (images.length > 0 || !working ? [] : said("No output yet"));
@@ -3098,6 +3130,7 @@ function openedCallLines(
     ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
     // The rest are marked where they would be, rather than fetched and drawn or left out.
     ...images.slice(SHOWN_IMAGES).flatMap(() => said("[image]").map((row) => line(row))),
+    ...(details.length > 0 ? [...said("Details:"), ...details].map((row) => line(row)) : []),
   ];
   const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
   return [{ ...head, opened: { id, rows } }, ...below];

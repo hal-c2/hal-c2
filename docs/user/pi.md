@@ -41,8 +41,9 @@ Pi skills appear in the composer's `$` menu. This includes user skills and proje
 loads for the current workspace; selecting one uses Pi's native skill expansion.
 
 Pi loads its normal user and project extensions. Blocking `select`, `confirm`, `input`, and `editor`
-dialogs work in HAL-C2. Notifications appear in the work log. Pi terminal decoration such as
-titles, status lines, and widgets does not have a HAL-C2 equivalent.
+dialogs work in HAL-C2. Notifications appear in the work log. A status an extension sets shows above
+the prompt in the terminal client, until the extension clears it or Pi's session ends. Other Pi
+terminal decoration, such as titles and widgets, does not have a HAL-C2 equivalent.
 
 ## Permission Modes
 

@@ -57,6 +57,7 @@ import {
   type SubagentStop,
   type TuiBackgroundTask,
   type WorkflowMember,
+  withSubagentsOfRows,
 } from "./subagents.ts";
 import { ranOnInstance, selectionChanges } from "./timelineMarks.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
@@ -905,7 +906,10 @@ function itemPayload(
     case "todo_list": {
       const plan = projection.plans.find((candidate) => candidate.id === item.planId);
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
+      const done = item.steps.filter((step) => step.status === "completed").length;
       return {
+        // The row opens into the steps, which stay there once the list is done.
+        ...(item.steps.length > 0 ? { detail: `${done}/${item.steps.length} done` } : {}),
         // Whose list it is: another provider the thread goes on with does not work on it.
         ...(run ? { providerInstanceId: run.providerInstanceId } : {}),
         explanation: plan?.kind === "todo_list" ? printableEntity(plan.explanation ?? null) : null,
@@ -1183,7 +1187,18 @@ export interface TuiThreadExtras {
   readonly awaitsWorktree?: true;
   /** A side chat: the runs that are its own, not the ones it was forked with. */
   readonly ownRuns?: number;
+  /** What the agent's extensions say of themselves now (Pi's `setStatus`), a line each. */
+  readonly extensionStatuses?: ReadonlyArray<string>;
 }
+
+/** The status texts of the thread's live sessions, in the order their keys first came. */
+const extensionStatusesOf = ({
+  providerSessions,
+}: Pick<OrchestrationV2ThreadProjection, "providerSessions">): string[] =>
+  providerSessions
+    .flatMap((session) => session.extensionStatuses ?? [])
+    .map(({ text }) => oneLine(printable(text)).trim())
+    .filter((text) => text !== "");
 
 const NO_WORKTREE_YET = new Set(["preparing", "failed", "cancelled", "interrupted"]);
 
@@ -1660,7 +1675,8 @@ function takenBy(
     : { resumableTakenBy: run.providerInstanceId };
 }
 
-export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
+export function presentTuiThread(sent: OrchestrationV2ThreadProjection): OrchestrationThread {
+  const projection = withSubagentsOfRows(sent);
   const thread = projection.thread;
   const queuedRuns = new Map(
     projection.runs
@@ -1757,6 +1773,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const runStop = runStopOf(projection);
   const awaitedSubagents = awaitedSubagentsOf(projection);
   const ownRuns = ownRunsOf(projection);
+  const extensionStatuses = extensionStatusesOf(projection);
   const runtime = deriveThreadRuntime(settled);
   // The compaction's own row says it was stopped; the stop's rows would only repeat it.
   const stoppedCompactions = new Set<string>(
@@ -2047,6 +2064,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
     ...(awaitsWorktree(projection) ? { awaitsWorktree: true as const } : {}),
     ...(ownRuns === undefined ? {} : { ownRuns }),
+    ...(extensionStatuses.length === 0 ? {} : { extensionStatuses }),
     ...(startingAs === null ? {} : { startingAs }),
     ...(opening === null ? {} : { opening }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),

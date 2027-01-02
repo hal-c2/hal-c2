@@ -429,7 +429,7 @@ Feature: ACP registry agents
     And a thread on the agent's default model still runs on whatever the agent picks
 
   # Upstream #25786: Kimi answers a session reload with no models, and the picker collapsed to Default.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Reopening a thread whose agent reloads without models keeps the probed models
     Given "acme" offers twelve models when probed
     And "acme" reloads a saved session reporting no models
@@ -1275,7 +1275,7 @@ Feature: ACP registry agents
 
   # Upstream #28419: a crash while the session opened showed a generic error and an internal
   # session id, even when the MC knew the signal that ended the agent.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An agent that crashes while its session opens says how it ended
     When "acme" is <ended> while the MC opens its session
     Then the thread says the agent ended while opening its session, <how>
@@ -1402,7 +1402,7 @@ Feature: ACP registry agents
       | removes its plan                          | is emptied                                            |
 
   # Upstream #25564: a cancelled plan entry read as pending, so the plan never completed.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Steps an agent cancelled are left out of its plan
     Given "acme" shares a plan of three steps
     When "acme" completes the first and last steps and cancels the second
@@ -1685,7 +1685,7 @@ Feature: ACP registry agents
     Then the command is not covered by that approval
   # Upstream #26647: Devin asks permission by tool call id alone; the request now takes the
   # command it already announced, so the prompt names the command and approving it grants the terminal.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An approval asked by tool call alone shows the command it announced
     Given the thread runs "acme" with approval required
     And "acme" announced it will run "python3 build.py"
@@ -1724,7 +1724,7 @@ Feature: ACP registry agents
 
   # Upstream #25704: HAL-C2 tells agents it takes session notices, so a skipped skill or an
   # unavailable MCP server arrives as a notice, not as reply text ahead of the answer.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A notice from the agent shows as a notice, not as part of the reply
     When "acme" sends the notice "skill discovery warning: candidate was skipped" between two parts of its reply
     Then the thread shows "skill discovery warning: candidate was skipped" as a notice
@@ -2448,7 +2448,7 @@ Feature: ACP registry agents
   # Upstream #22608: a turn's idle total counts every model request it made, and saved as the
   # context size it dropped the window size and shrank the provider handoff budget to nothing.
   # Upstream #27927: carried the same fix onto current main.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A turn's token spend is not taken for its context usage
     Given "acme" reported 37,347 tokens used of a 1,000,000 token window during a turn
     When the turn ends with a total of 94,740 tokens spent across its model requests
@@ -2707,7 +2707,7 @@ Feature: ACP registry agents
     Then the child thread resumes its session
 
   # Upstream #32411: a child session dropped the text its tools streamed, which a root session kept.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A tool in a registry agent's child session keeps the output it streamed
     Given a registry agent's subagent runs in a child thread
     When a tool there streams its output in several parts and then reports only that it completed
@@ -2860,46 +2860,46 @@ Feature: ACP registry agents
     Then the MC replies on the same session and the agent receives the result
 
   # Upstream #35836: ACP streamed chunks compare message ids exactly.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP message identifiers preserve whitespace
     When an agent streams chunks under "reply" and " reply "
     Then the conversation shows two separate messages
 
   # Upstream #35866: compaction is refused when Kiro does not advertise _kiro/session/compact.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Kiro compaction requires advertised support
     Given Kiro did not advertise its compact session extension
     When the user requests compaction
     Then the request is refused as unsupported without starting a failing turn
 
   # Upstream #35844: linked terminal output no longer reopens a completed tool call.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Late terminal output leaves a completed ACP call complete
     Given the agent marked a tool call complete
     When its linked terminal prints more output
     Then the call still shows as complete
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A full ACP tool result replaces streamed content
     Given a tool in the root session streamed partial output
     When the agent replaces its content with the final result
     Then only the final result appears as output
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A streamed ACP diff preserves preceding text
     When an ACP tool streams text followed by a patch
     Then the output includes the text followed by the patch
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP v2 can clear earlier tool details
     When the agent clears the title and content of a tool call with explicit null values in ACP v2
     Then the old title and content disappear
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP tool input replacement discards obsolete arguments
     When an ACP v2 agent replaces a tool's input with only a new path
     Then the displayed arguments contain only that path
@@ -2930,7 +2930,7 @@ Feature: ACP registry agents
     Then the next session uses that model for the same conversation
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An ACP v1 null name preserves the tool's identity
     When an ACP v1 agent sends a null name while updating a named tool call
     Then the call keeps its original name

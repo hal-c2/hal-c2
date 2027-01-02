@@ -12,25 +12,8 @@ defmodule HalC2.Steps.Providers.AcpRegistryQuirks do
 
   alias HalC2.StreamState
   alias HalC2.Test.AcpFixtures, as: Acp
-  alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
 
   # --- helpers -----------------------------------------------------------------------
-
-  # The instance "acme" is the registry agent `agent`, run as the scripted fake.
-  defp registry_agent(ctx, agent, mode \\ "full-access") do
-    ctx =
-      if Map.has_key?(ctx.clients, "ops"),
-        do: ctx,
-        else: World.put_client(ctx, "ops", Mc.connect(ctx.mc))
-
-    ctx = Acp.serve_registry(ctx)
-    ctx = Acp.publish(ctx, [Acp.acme_agent(ctx), Acp.acme_agent(ctx, id: agent)])
-    Acp.run_as(ctx, "acme", "acme")
-    Acp.add_registry_instance("acme", agent)
-    Mc.ensure(HalC2.Orchestration.CommandTail)
-    Map.merge(ctx, %{scripted: true, mode: mode})
-  end
 
   defp entities(thread_id, kind), do: thread_id |> Acp.stream() |> StreamState.list(kind)
 

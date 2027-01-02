@@ -156,6 +156,8 @@ environment a gateway of its own with `install`, or run a second gateway for it.
   `reaper-wrong-home`, run `install` again from that home. When the gateway would not
   delete a sandbox or its provider in time, the log names each one left behind, and
   the next run tries again. Without the timer the MC starts no review sandbox.
+  The same timer keeps the gateway's log to 10 MB: past that it drops the oldest
+  lines and keeps the newest 5 MB.
 
 ## When status reports a problem
 

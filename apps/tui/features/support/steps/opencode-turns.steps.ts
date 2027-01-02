@@ -217,7 +217,7 @@ export const noList = async (ctx: TurnWorld) => {
   expect(findObject(ctx, "planStatus").get("visible")).toBe(false);
   const screen = await snapshot(ctx);
   expect(screen).not.toContain("Write the test");
-  expect(screen).not.toContain("done");
+  expect(screen).not.toContain("◆ Plan");
 };
 
 step("when OpenCode clears its to-dos the list is cleared", async (ctx: OpenCodeWorld) => {

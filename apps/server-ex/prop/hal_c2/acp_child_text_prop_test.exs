@@ -14,6 +14,8 @@ defmodule HalC2.AcpChildTextPropTest do
   - a subagent's end, whatever its status, is stored after all it said before it;
   - an edit it makes shows the diff of every file its call last said it changes, also when the
     report that ends it names none, and after a restart: never the text the tool said;
+  - a tool's output is what its call last said it is, or nothing once the call took it back,
+    and a tool that its subagent's stop cut short stays so, whatever is said of it later;
   - text that a message was replaced with stays;
   - what it thinks is stored by the same rules, apart from what it says, and is never its
     answer.
@@ -64,11 +66,13 @@ defmodule HalC2.AcpChildTextPropTest do
   # `{key, text}`; stretch: subagent -> the
   # tool calls it made, which part the messages without an id; replaced: the messages whose
   # text was replaced, which stream no more; edits: {subagent, call} -> the files its diff
-  # shows, and its status once reported; ended: subagent -> its status; up: whether the
+  # shows, and its status once reported; tools: {subagent, call} -> what the tool printed and
+  # its status; ended: subagent -> its status; up: whether the
   # runtime still runs.
   def initial_state,
     do: %{
       edits: %{},
+      tools: %{},
       said: Map.new(@subagents, &{&1, []}),
       thought: Map.new(@subagents, &{&1, []}),
       stretch: Map.new(@subagents, &{&1, 0}),
@@ -88,6 +92,9 @@ defmodule HalC2.AcpChildTextPropTest do
       {2, {:call, __MODULE__, :tool, [n, oneof(["c1", "c2"])]}},
       {2, {:call, __MODULE__, :edit, [n, oneof(["e1", "e2"]), files()]}},
       {2, {:call, __MODULE__, :edited, [n, oneof(["e1", "e2"]), oneof(~w(completed failed)a)]}},
+      {4,
+       {:call, __MODULE__, :prints,
+        [n, oneof(["p1", "p2"]), oneof([nil, "1", "1\n2"]), oneof(~w(in_progress completed)a)]}},
       {2, {:call, __MODULE__, :flush, []}},
       {2, {:call, __MODULE__, :save, [boolean()]}},
       {1, {:call, __MODULE__, :crash, []}},
@@ -121,6 +128,12 @@ defmodule HalC2.AcpChildTextPropTest do
   def precondition(state, {:call, _, :edited, [n, call, _]}),
     do: state.up and is_map_key(state.edits, {n, call}) and not is_map_key(state.ended, n)
 
+  # Nor is one that had ended by itself before its subagent did.
+  def precondition(state, {:call, _, :prints, [n, call, _, _]}),
+    do:
+      state.up and
+        (not is_map_key(state.ended, n) or match?({_, "interrupted"}, state.tools[{n, call}]))
+
   def precondition(state, _call), do: state.up
 
   def next_state(state, _result, {:call, _, :chunk, [n, id, text]}),
@@ -144,13 +157,27 @@ defmodule HalC2.AcpChildTextPropTest do
     put_in(state.edits[{n, call}], {files, to_string(status)})
   end
 
+  def next_state(state, _result, {:call, _, :prints, [n, call, output, status]}) do
+    known = state.tools[{n, call}]
+    state = if known, do: state, else: update_in(state.stretch[n], &(&1 + 1))
+
+    status =
+      cond do
+        is_map_key(state.ended, n) -> "interrupted"
+        status == :completed -> "completed"
+        true -> "running"
+      end
+
+    put_in(state.tools[{n, call}], {output || "", status})
+  end
+
   def next_state(state, _result, {:call, _, :replace, [n, id, text]}) do
     state = update_in(state.said[n], &List.keyreplace(&1, id, 0, {id, text}))
     %{state | replaced: MapSet.put(state.replaced, {n, id})}
   end
 
   def next_state(state, _result, {:call, _, :ends, [n, status]}),
-    do: put_in(state.ended[n], status)
+    do: state |> cut_off(n, status) |> put_in([:ended, n], status)
 
   # Stopping in a turn, the runtime leaves the end of its subagents to whoever stopped it
   # (`NativeSubagent.settle_children/2`), which has only what is stored by then.
@@ -158,11 +185,24 @@ defmodule HalC2.AcpChildTextPropTest do
 
   # Between turns it ends those still running itself.
   def next_state(state, _result, {:call, _, :stop, [false]}) do
+    left = @subagents -- Map.keys(state.ended)
+    state = Enum.reduce(left, state, &cut_off(&2, &1, "interrupted"))
     ended = Map.merge(Map.new(@subagents, &{&1, "interrupted"}), state.ended)
     %{state | up: false, ended: ended}
   end
 
   def next_state(state, _result, _call), do: state
+
+  # The tools a subagent left running end with it.
+  defp cut_off(state, n, status) do
+    tools =
+      Map.new(state.tools, fn
+        {{^n, call}, {output, "running"}} -> {{n, call}, {output, status}}
+        tool -> tool
+      end)
+
+    %{state | tools: tools}
+  end
 
   def postcondition(state, {:call, _, name, args} = call, seen) do
     before = state
@@ -171,7 +211,7 @@ defmodule HalC2.AcpChildTextPropTest do
     whole =
       case {name, args} do
         {name, _} when name in [:chunk, :think, :edited] -> []
-        {name, [n | _]} when name in [:tool, :edit, :replace, :ends] -> [n]
+        {name, [n | _]} when name in [:tool, :edit, :prints, :replace, :ends] -> [n]
         _ -> @subagents
       end
 
@@ -183,6 +223,7 @@ defmodule HalC2.AcpChildTextPropTest do
       Map.take(seen.statuses, Map.keys(state.ended)) == state.ended and
       Enum.all?(Map.drop(seen.statuses, Map.keys(state.ended)), &match?({_, "running"}, &1)) and
       edits?(Map.new(seen.edits), state.edits) and
+      Map.new(seen.tools) == state.tools and
       ordered?(name, seen.changes) and gathered?(before, call, seen)
   end
 
@@ -285,6 +326,27 @@ defmodule HalC2.AcpChildTextPropTest do
     })
   end
 
+  # All a tool printed so far; nil takes back what it did (`HalC2.Acp.Generation`).
+  def prints(n, call, output, status) do
+    content = %{"type" => "content", "content" => %{"type" => "text", "text" => output}}
+
+    said =
+      if output,
+        do: %{"content" => [content]},
+        else: %{:cleared => ["content"], "content" => []}
+
+    update(
+      n,
+      Map.merge(said, %{
+        "sessionUpdate" => "tool_call_update",
+        "toolCallId" => call,
+        "title" => call,
+        "kind" => "other",
+        "status" => to_string(status)
+      })
+    )
+  end
+
   def ends(n, status), do: agent_says(report(n, %{"type" => "status", "status" => status}))
 
   def replace(n, id, text), do: agent_says({:replace, n, id, text})
@@ -301,9 +363,13 @@ defmodule HalC2.AcpChildTextPropTest do
     seen()
   end
 
-  # Killed, with no word: the next runtime starts from the last save and reads on from there.
+  # The MC killed, with no word: the next runtime starts from the last save and reads on from
+  # there. What watches the turn goes with the MC, or it would end the turn for its runtime.
   def crash do
-    kill(Process.get(:runtime))
+    HalC2.Prop.restart_service(HalC2.Orchestration.TurnWatch, fn ->
+      kill(Process.get(:runtime))
+    end)
+
     adopt()
     within(&handle(&1, :flush))
     seen()
@@ -515,6 +581,13 @@ defmodule HalC2.AcpChildTextPropTest do
           {n, StreamState.fetch(parent, "subagent", id)["status"]}
         end),
       edits: for({n, {_, child}} <- subs, edit <- edits(n, child), do: edit),
+      tools:
+        for(
+          {n, {_, child}} <- subs,
+          %{"type" => "dynamic_tool"} = tool <-
+            StreamState.list(HalC2.Streams.state(child), "turn-item"),
+          do: {{n, tool["toolName"]}, {tool["output"], tool["status"]}}
+        ),
       changes: changes(subs)
     }
   end

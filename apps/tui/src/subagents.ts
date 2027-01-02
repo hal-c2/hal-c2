@@ -4,6 +4,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
   type OrchestrationV2SubagentWorkflow,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
 import type { PendingBackgroundWorkTask } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
@@ -30,6 +31,56 @@ export function onePerWorker<T extends Task>(tasks: ReadonlyArray<T>): ReadonlyA
   return tasks.filter(
     (task) => task.childThreadId === null || current.get(task.childThreadId) === task,
   );
+}
+
+type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
+
+/**
+ * The projection with every subagent among its `subagents`. The MC keeps a record of the ones
+ * it can open or stop; what a provider ran inside itself (Pi's) may have only its row, which
+ * then says all there is to list.
+ */
+export function withSubagentsOfRows<
+  T extends Pick<OrchestrationV2ThreadProjection, "subagents" | "turnItems" | "runs">,
+>(projection: T): T {
+  const recorded = new Set<string>(projection.subagents.map((agent) => agent.id));
+  const rewound = new Set<string | null>(
+    projection.runs.flatMap((run) => (run.status === "rolled_back" ? [run.id] : [])),
+  );
+  // One that has several rows is listed once, where it first came, as its latest row has it.
+  const rows = new Map<string, SubagentItem>();
+  for (const item of projection.turnItems)
+    if (
+      item.type === "subagent" &&
+      item.origin === "provider_native" &&
+      !recorded.has(item.subagentId) &&
+      !rewound.has(item.runId)
+    )
+      rows.set(item.subagentId, item);
+  if (rows.size === 0) return projection;
+  const listed = [...rows.values()].map((row): OrchestrationV2Subagent => ({
+    id: row.subagentId,
+    threadId: row.threadId,
+    runId: row.runId,
+    parentNodeId: row.subagentId,
+    origin: row.origin,
+    createdBy: "agent",
+    driver: row.driver,
+    providerInstanceId: row.providerInstanceId,
+    providerThreadId: row.providerThreadId,
+    childThreadId: row.childThreadId,
+    nativeTaskRef: null,
+    prompt: row.prompt,
+    title: row.title,
+    model: null,
+    status: row.status,
+    ...(row.progress === undefined ? {} : { progress: row.progress }),
+    result: row.result,
+    startedAt: row.startedAt,
+    completedAt: row.completedAt,
+    updatedAt: row.updatedAt,
+  }));
+  return { ...projection, subagents: [...projection.subagents, ...listed] };
 }
 
 /** When a subagent worked: `startedAt`, or since it was resumed, after the spans before that. */
