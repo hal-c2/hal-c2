@@ -14,6 +14,7 @@ import {
   resolveContextMenuLayout,
 } from "../contextMenu.logic.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
+import { effortName } from "../controls.ts";
 import { clip } from "../format.ts";
 import { machineGlyph } from "../icons.ts";
 import { limitedRun } from "../limitedThread.ts";
@@ -392,12 +393,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     return `${icon} ${pathLine(printable(thread.machine))}`;
   };
   const hasDetails = (thread: TuiThreadShell) =>
-    tellsDirectories(thread) || remoteMachine(thread) !== null;
+    tellsDirectories(thread) ||
+    remoteMachine(thread) !== null ||
+    effortName(thread.modelSelection) !== null;
 
   const reads = new Set<Promise<void>>();
 
   /**
-   * The machine `thread` runs on and what it keeps on disk, as a submenu whose items copy the
+   * The machine `thread` runs on, its effort and what it keeps on disk, as a submenu whose items copy the
    * paths; it follows the sizes.
    */
   const openDetails = (thread: TuiThreadShell) => {
@@ -407,6 +410,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         {
           title: thread.title,
           machine: remoteMachine(thread),
+          effort: effortName(thread.modelSelection),
           saysDirectories: tellsDirectories(thread),
         },
         answer,

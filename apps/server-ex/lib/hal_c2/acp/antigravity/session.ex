@@ -186,6 +186,57 @@ defmodule HalC2.Acp.Antigravity.Session do
        else: :ok
   end
 
+  # How long reading the models' levels may take together, and one of them.
+  @levels_ms 30_000
+  defp level_ms, do: Application.get_env(:hal_c2, :antigravity_level_ms, 5_000)
+
+  @doc """
+  The models a disposable `session` lists, each with the thinking levels it offers and its
+  own default. Antigravity names those of the model a session is on alone, so the session
+  goes through them; a model it does not answer for in time is listed without.
+  """
+  def models(conn, session) do
+    models = HalC2.Acp.session_models(session)
+    until = System.monotonic_time(:millisecond) + @levels_ms
+
+    if Enum.any?(session["configOptions"] || [], &level_option?/1) do
+      {models, _} =
+        Enum.map_reduce(models, :go, fn %{"slug" => slug} = model, go ->
+          with :go <- go,
+               true <- System.monotonic_time(:millisecond) < until,
+               {:ok, %{"configOptions" => [_ | _] = options}} <-
+                 switch(conn, session["sessionId"], slug) do
+            {with_levels(model, options), :go}
+          else
+            {:error, %{"code" => _}} -> {model, :go}
+            {:ok, _} -> {model, :go}
+            _ -> {model, :stop}
+          end
+        end)
+
+      models
+    else
+      models
+    end
+  end
+
+  defp switch(conn, session, slug) do
+    params = %{"sessionId" => session, "configId" => "model", "value" => slug}
+    Connection.call(conn, "session/set_config_option", params, level_ms())
+  catch
+    :exit, _ -> :stop
+  end
+
+  defp with_levels(model, options) do
+    with %{"currentValue" => on} <- Enum.find(options, &(&1["id"] == "model")),
+         true <- on == model["slug"],
+         [levels] <- HalC2.Acp.session_options(Enum.filter(options, &level_option?/1)),
+         do: Map.put(model, "capabilities", %{"optionDescriptors" => [levels]}),
+         else: (_ -> model)
+  end
+
+  defp level_option?(option), do: is_map(option) and option["category"] == "thought_level"
+
   @levels ~w(minimal low medium high)
 
   @doc """
@@ -218,7 +269,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   def level_option(options, level) do
     with true <- is_binary(level),
          %{"id" => id} = option <-
-           Enum.find(options || [], &(&1["category"] == "thought_level")),
+           Enum.find(options || [], &level_option?/1),
          choices = Enum.flat_map(List.wrap(option["options"]), &(&1["options"] || [&1])),
          %{"value" => value} <- Enum.find(choices, &level?(&1, level)),
          do: {id, value},

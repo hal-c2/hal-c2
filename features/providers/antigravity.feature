@@ -1009,7 +1009,7 @@ Feature: Antigravity
     Then all three are offered in the model picker
 
   # Upstream #26876: runtime 1.4 lists model families with a thinking level apart from the model.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Each Antigravity model offers its own thinking levels and default
     When the user picks the Antigravity model "<model>"
     Then the thinking levels offered are the ones Antigravity reports for "<model>"
@@ -1137,7 +1137,7 @@ Feature: Antigravity
     Then the second reads "Gemini 3.8 Flash (gemini-3.8-flash-demo)"
 
   # Upstream #26929: the thinking level fell back to the old gauge and label in the composer.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Antigravity's thinking level is the composer's effort
     Given an Antigravity thread on "Gemini 3.8 Flash" with the thinking level "High"
     Then the composer shows "High" the way it shows other providers' effort

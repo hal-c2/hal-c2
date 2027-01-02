@@ -155,6 +155,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
 
     case call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}, 120_000) do
       {:ok, %{} = session} ->
+        models = Antigravity.Session.models(conn, session)
         Connection.stop(conn)
 
         # The checking session is disposable: its conversation files and
@@ -169,7 +170,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
 
         # No bare erase of `:unauthenticated` here: `put_account/2` forgets
         # the instance under the ACP lock, which erases the same key.
-        Antigravity.put_account(instance, HalC2.Acp.session_models(session))
+        Antigravity.put_account(instance, models)
         :ok
 
       other ->

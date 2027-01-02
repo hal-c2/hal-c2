@@ -2,6 +2,9 @@
 // instance, its access by API key and its runtime, and an edit's approval in the conversation.
 import { expect } from "bun:test";
 
+import type { ServerProvider } from "@hal-c2/contracts";
+
+import { effortReadout, flattenModelOptions } from "../../../src/models.ts";
 import { step } from "../../steps.ts";
 import {
   chooseRow,
@@ -13,9 +16,20 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { hostState, plain } from "../threadWorld.ts";
+import { PROVIDERS, thread } from "../fakeClient.ts";
+import { contextMenu } from "../threadUi.ts";
+import { hostState, plain, shownText } from "../threadWorld.ts";
 import { addFileChange, addItem, itemsOf, startRun, type TurnWorld } from "../turnWorld.ts";
-import { pressKey, settle, snapshot } from "../world.ts";
+import { findObject, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { callsTo, composer } from "./composer.steps.ts";
+import {
+  chooseInPicker,
+  openModelPicker,
+  restartClient,
+  runPaletteCommand,
+  select,
+  type ControlsWorld,
+} from "./controls.steps.ts";
 
 const METHODS: Record<string, string> = {
   "Gemini API key": "gemini-api-key",
@@ -195,4 +209,143 @@ step("it shows no inline preview of the edit", async (ctx: TurnWorld) => {
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.map((row) => row.action)).not.toContain("diff.item");
   expect(rows.map((row) => plain(row.text)).join("\n")).not.toMatch(/[+-]\d/);
+});
+
+// --- thinking levels ------------------------------------------------------------------------
+
+/** What Antigravity reports for each model: its own levels, and the one it is on by default. */
+const LEVELS: Record<string, { slug: string; levels: string[]; own: string }> = {
+  "Claude Opus 5.5": { slug: "claude-opus-5-5", levels: ["low", "high"], own: "low" },
+  "Gemini 3.8 Flash": { slug: "gemini-3.8-flash", levels: ["low", "medium", "high"], own: "high" },
+};
+const named = (level: string) => level[0]!.toUpperCase() + level.slice(1);
+
+/** The MC's entry for the account's models (`HalC2.Acp.Antigravity.Session.models/2`). */
+const withLevels = () =>
+  instance({
+    status: "ready",
+    auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+    models: Object.entries(LEVELS).map(([name, { slug, levels, own }]) => ({
+      slug,
+      name,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "thinking_level",
+            label: "Thinking Level",
+            type: "select",
+            role: "reasoning",
+            currentValue: own,
+            options: levels.map((id) => ({
+              id,
+              label: named(id),
+              ...(id === own ? { isDefault: true } : {}),
+            })),
+          },
+        ],
+      },
+    })),
+  }) as unknown as ServerProvider;
+
+interface LevelWorld extends ControlsWorld {
+  picked?: (typeof LEVELS)[string];
+}
+const effortText = (ctx: World) => shownText(findObject(ctx, "composerEffort").get("text"));
+
+/** The options of the message a send of `text` asks the MC for. */
+async function optionsSent(ctx: LevelWorld, text: string) {
+  const before = callsTo(ctx, "sendReply").length;
+  await typeText(ctx, text);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  const sent = callsTo(ctx, "sendReply").slice(before);
+  return sent.map(({ args }) => (args[3] as { options?: unknown } | undefined)?.options);
+}
+
+step("the user picks the Antigravity model {string}", async (ctx: LevelWorld, name: string) => {
+  await restartClient(ctx, { providers: [...PROVIDERS, withLevels()] });
+  await openModelPicker(ctx);
+  await chooseInPicker(ctx, name);
+  ctx.picked = LEVELS[name]!;
+  expect(composer(ctx).selectedModel).toBe(ctx.picked.slug);
+});
+
+step(
+  "the thinking levels offered are the ones Antigravity reports for {string}",
+  async (ctx: LevelWorld, name: string) => {
+    await pressKey(ctx, "Ctrl+Shift+E");
+    await settle(ctx);
+    expect(select(ctx).options.map(({ label }) => label)).toEqual(LEVELS[name]!.levels.map(named));
+    await pressKey(ctx, "Esc");
+    await settle(ctx);
+  },
+);
+
+step("{string} is selected until the user picks another", async (ctx: LevelWorld, own: string) => {
+  expect(composer(ctx).effort).toBe(ctx.picked!.own);
+  expect(effortText(ctx)).toBe(`effort ${own} ▾`);
+  const other = ctx.picked!.levels.find((level) => level !== ctx.picked!.own)!;
+  await pressKey(ctx, "Ctrl+Shift+E");
+  await settle(ctx);
+  await chooseInPicker(ctx, named(other));
+  expect(effortText(ctx)).toBe(`effort ${named(other)} ▾`);
+});
+
+step("the turn runs with the thinking level the user picked", async (ctx: LevelWorld) => {
+  const other = ctx.picked!.levels.find((level) => level !== ctx.picked!.own)!;
+  expect(await optionsSent(ctx, "hello")).toEqual([[{ id: "thinking_level", value: other }]]);
+});
+
+step(
+  "an Antigravity thread on {string} with the thinking level {string}",
+  async (ctx: LevelWorld, name: string, level: string) => {
+    ctx.picked = LEVELS[name]!;
+    const modelSelection = {
+      instanceId: "antigravity",
+      model: ctx.picked.slug,
+      options: [{ id: "thinking_level", value: level.toLowerCase() }],
+    };
+    await restartClient(ctx, {
+      providers: [...PROVIDERS, withLevels()],
+      detail: { ...thread(), modelSelection } as never,
+    });
+    const shell = ctx.fake!.latestShell();
+    ctx.fake!.emitShell({
+      ...shell,
+      threads: shell.threads.map((row) => ({ ...row, modelSelection })),
+    } as never);
+    await settle(ctx);
+  },
+);
+
+step(
+  "the composer shows {string} the way it shows other providers' effort",
+  async (ctx: LevelWorld, level: string) => {
+    expect(effortText(ctx)).toBe(`effort ${level} ▾`);
+    // The bars Settings can show it as, which only an effort has.
+    const selection = { instanceId: "antigravity", model: ctx.picked!.slug } as never;
+    const options = flattenModelOptions([withLevels()]);
+    expect(effortReadout(options, selection, level.toLowerCase()).bars).toEqual({
+      count: 3,
+      filled: 3,
+    });
+  },
+);
+
+step("the effort shortcut changes the thinking level", async (ctx: LevelWorld) => {
+  await pressKey(ctx, "Ctrl+Shift+E");
+  await settle(ctx);
+  await chooseInPicker(ctx, "Low");
+  expect(composer(ctx).effort).toBe("low");
+  expect(await optionsSent(ctx, "hello")).toEqual([[{ id: "thinking_level", value: "low" }]]);
+});
+
+step("the thread details name the thinking level as its effort", async (ctx: LevelWorld) => {
+  await runPaletteCommand(ctx, "Thread details");
+  const lines = contextMenu(ctx)!.rows.flatMap((row) =>
+    row.kind === "item" ? [row.label.trim()] : [],
+  );
+  expect(lines).toContain("Effort: High");
+  expect(await snapshot(ctx)).toContain("Effort: High");
 });

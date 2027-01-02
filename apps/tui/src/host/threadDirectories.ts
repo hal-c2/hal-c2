@@ -51,14 +51,16 @@ export function directoriesTotal({ directories, totalBytes, measuring }: ThreadD
 }
 
 /**
- * The items of a thread's details: the machine it runs on when that is another one, then what
- * its directories take and each to copy its path, if that machine `saysDirectories`.
+ * The items of a thread's details: the machine it runs on when that is another one, its
+ * model's effort, then what its directories take and each to copy its path, if that machine `saysDirectories`.
  */
 export const detailItems = (
   thread: {
     readonly title: string;
     /** Its icon and name; null on this machine. */
     readonly machine: string | null;
+    /** The effort chosen for its model, by name. */
+    readonly effort?: string | null;
     readonly saysDirectories: boolean;
   },
   answer: ThreadDirectoriesResult | null,
@@ -68,6 +70,7 @@ export const detailItems = (
   ...(thread.machine === null
     ? []
     : [{ id: "machine", label: `Runs on ${thread.machine}`, header: true }]),
+  ...(thread.effort ? [{ id: "effort", label: `Effort: ${thread.effort}`, header: true }] : []),
   ...(thread.saysDirectories
     ? [
         {
