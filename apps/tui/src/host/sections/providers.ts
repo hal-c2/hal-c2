@@ -729,6 +729,15 @@ export function providersSection(host: SectionHost): SettingsSection {
         ]
       : [];
 
+  /** Gives up the running sign-in; its stream says it is over. */
+  const cancelSignIn = (provider: WireProvider, flowId: string) =>
+    void host.track(
+      client.mcCall("provider.auth.cancel", { instanceId: provider.instanceId, flowId }).then(
+        () => {},
+        (cause) => host.status(`Could not cancel the sign-in: ${errorText(cause)}`, "error"),
+      ),
+    );
+
   const signOut = (provider: WireProvider) => {
     const at = visit;
     const name = provider.displayName ?? provider.instanceId;
@@ -798,22 +807,27 @@ export function providersSection(host: SectionHost): SettingsSection {
     const { status, type, label } = provider.auth ?? {};
     const usesKey = type === "gemini-api-key" || type === "agent-platform";
     const signedIn = status === "authenticated";
+    const row = (id: string, label: string, value: string, run: () => void): SectionItem => ({
+      kind: "row",
+      id,
+      label,
+      value,
+      run,
+    });
+    const running = flow;
     return [
       signedIn
-        ? {
-            kind: "row",
-            id: "sign-out",
-            label: "Sign out",
-            value: "",
-            run: () => signOut(provider),
-          }
-        : {
-            kind: "row",
-            id: "connect-antigravity",
-            label: usesKey ? "Connect" : "Sign in to Antigravity",
-            value: usesKey ? `with ${label ?? "its API key"}` : "",
-            run: () => connect(provider, "Google"),
-          },
+        ? row("sign-out", "Sign out", "", () => signOut(provider))
+        : running
+          ? row("cancel-sign-in", "Cancel the sign-in", "", () =>
+              cancelSignIn(provider, running.id),
+            )
+          : row(
+              "connect-antigravity",
+              usesKey ? "Connect" : "Sign in to Antigravity",
+              usesKey ? `with ${label ?? "its API key"}` : "",
+              () => connect(provider, "Google"),
+            ),
       ...(signedIn ? [] : pasteRow(provider)),
       ...(signIn === null
         ? []

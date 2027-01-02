@@ -24,6 +24,40 @@ defmodule HalC2.Steps.Providers.AntigravityAccess do
     context
   end
 
+  # --- the runtime ------------------------------------------------------------------------
+
+  # No client follows the install yet, so none was told a word of it.
+  step "the MC has not yet reported whether the Antigravity runtime is installed", context do
+    File.rm_rf!(Antigravity.managed_dir())
+    HalC2.Acp.forget(@instance)
+    refute Map.has_key?(context, :install_sub)
+    context
+  end
+
+  step "the user opens Antigravity's provider settings", context do
+    {providers, context} = FakeAcp.open_config(context)
+    Map.put(context, :entry, FakeAcp.find(providers, @instance))
+  end
+
+  # The words are the client's. They rest on the entry saying that the MC installs this
+  # runtime, and on no install state having come.
+  step ~r/^the runtime reads "Checking the Antigravity runtime"$/, context do
+    assert %{"setup" => %{"canInstall" => true}} = context.entry
+    refute Map.has_key?(context, :install_first)
+    context
+  end
+
+  step "the user can install the runtime", context do
+    context = Steps.downloading(context)
+    send(context.fetch_worker, :go)
+    {states, context} = Steps.collect_install(context, &(&1["phase"] in ~w(succeeded failed)))
+    assert %{"phase" => "succeeded", "installedVersion" => version} = List.last(states)
+    assert {:ok, %{source: "managed", version: ^version}} = Antigravity.resolve(nil)
+    context
+  end
+
+  # --- access by an API key ---------------------------------------------------------------
+
   step "the Antigravity instance uses a Gemini API key", context do
     use_key(context, "Gemini API key")
   end
