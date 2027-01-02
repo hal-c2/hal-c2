@@ -211,7 +211,8 @@ it("replaces a text that names a hidden thread, and no other", () => {
     expect(sayable(shell, text)).toBe(text);
 });
 
-it("says what a new subagent does once the list has it, whichever of the two comes first", () => {
+/** An MC whose list, settings and open thread come when the test says; `given` is each title told. */
+function readingOne() {
   const given: string[] = [];
   let send: (thread: unknown) => void = () => {};
   let tell: (shell: unknown) => void = () => {};
@@ -226,12 +227,61 @@ it("says what a new subagent does once the list has it, whichever of the two com
     const { subagents } = thread as unknown as { subagents: { title: string | null }[] };
     given.push(String(subagents[0]!.title));
   });
-  const list = (...rows: object[]) =>
-    tell({ threads: [{ id: "open", projectId: "p" }, ...rows], projects: [] });
+  return {
+    given,
+    list: (...rows: object[]) =>
+      tell({ threads: [{ id: "open", projectId: "p" }, ...rows], projects: [] }),
+    works: (title: string) =>
+      send({ activities: [], subagents: [{ id: "t", childThreadId: "w", title, prompt: "" }] }),
+    hide: (on: boolean) =>
+      say({ ...DEFAULT_SERVER_SETTINGS, hiddenThreadTags: ["demo"], hideTaggedThreads: on }),
+  };
+}
+
+it("holds back a thread's subagents until the first list, once the settings hide tags", () => {
+  const tagged = { id: "w", projectId: "p", tags: ["demo"] };
+  // The settings first: nothing can be judged, and then it can.
+  for (const [row, told] of [
+    [tagged, ["null"]],
+    [{ id: "w", projectId: "p" }, ["null", "Count"]],
+  ] as const) {
+    const { given, list, works, hide } = readingOne();
+    hide(true);
+    works("Count");
+    expect(given).toEqual(["null"]);
+    list(row);
+    expect(given).toEqual([...told]);
+  }
+  // The thread first, then the settings, then the list.
+  const late = readingOne();
+  late.works("Count");
+  late.hide(true);
+  expect(late.given).toEqual(["Count", "null"]);
+  late.list(tagged);
+  expect(late.given.at(-1)).toBe("null");
+  // Hiding is off again before any list came.
+  const off = readingOne();
+  off.hide(true);
+  off.works("Count");
+  off.hide(false);
+  expect(off.given).toEqual(["null", "Count"]);
+  off.list(tagged);
+  expect(off.given).toHaveLength(2);
+});
+
+it("gives a thread again with the first list, where that is the first to say tags are hidden", () => {
+  const { given, list, works } = readingOne();
+  works("Count");
+  expect(given).toEqual(["Count"]);
+  // No settings yet: a tagged thread is held back until its machine has said what it hides.
+  list({ id: "w", projectId: "p", tags: ["demo"] });
+  expect(given).toEqual(["Count", "null"]);
+});
+
+it("says what a new subagent does once the list has it, whichever of the two comes first", () => {
+  const { given, list, works, hide } = readingOne();
   const worker = { id: "w", projectId: "p" };
-  const works = (title: string) =>
-    send({ activities: [], subagents: [{ id: "t", childThreadId: "w", title, prompt: "" }] });
-  say({ ...DEFAULT_SERVER_SETTINGS, hiddenThreadTags: ["demo"], hideTaggedThreads: true });
+  hide(true);
   list();
   works("Count");
   expect(given).toEqual(["null"]);

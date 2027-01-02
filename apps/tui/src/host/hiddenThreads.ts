@@ -106,7 +106,9 @@ function withoutHidden(
   };
   const { subagents = [], pendingBackgroundTasks: tasks } = thread as Thread & TuiThreadExtras;
   const gone = new Set(
-    subagents.filter(({ childThreadId }) => hidden(childThreadId)).map(({ id }) => id),
+    subagents.flatMap(({ id, childThreadId, otherTaskIds = [] }) =>
+      hidden(childThreadId) ? [id, ...otherTaskIds] : [],
+    ),
   );
   // The news of several tasks goes by the first one's thread, and has the answers of them all.
   const tells = (payload: Record<string, unknown> | null) => {
@@ -171,6 +173,12 @@ export function namingChange(
   return before.whole.threads.some(({ id }) => is.has(id) && !was.has(id)) ? "more" : null;
 }
 
+/** What is known while tags are hidden and no list has come: that nothing can be judged. */
+const NO_LIST_YET: TuiShellSnapshot = (() => {
+  const whole = { threads: [], projects: [] } as unknown as TuiShellSnapshot;
+  return { ...whole, whole };
+})();
+
 /**
  * `client`, with the threads its machines' settings hide left out of the list and of a pull
  * request's threads. It is decided once per change of the list or of those settings.
@@ -206,15 +214,22 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     /** The threads whose words were left out of it as last given. */
     readonly left: ReadonlySet<string>;
   }>();
+  /** What those threads are judged by: the list, or before the first that there is none. */
+  let judged: TuiShellSnapshot | null = null;
   const tell = () => {
-    if (last === null) return;
-    const before = shown;
-    shown = decide(last);
-    for (const listener of listeners) listener(shown);
-    const named = namingChange(before, shown) !== null;
+    const before = judged;
+    if (last !== null) {
+      shown = decide(last);
+      for (const listener of listeners) listener(shown);
+    }
+    judged = shown ?? (ours ? NO_LIST_YET : null);
+    const named =
+      before === null || judged === null
+        ? (before ?? judged)?.whole !== undefined
+        : namingChange(before, judged) !== null;
     // A thread can tell of a new subagent before the list has it: nobody could judge it then.
     for (const { again, left } of reading)
-      if (named || [...left].some((id) => mayShow(shown, id))) again();
+      if (named || [...left].some((id) => mayShow(judged, id))) again();
   };
 
   return {
@@ -248,7 +263,7 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
       let held: Parameters<typeof onThread> | null = null;
       const left = new Set<string>();
       const again = () => {
-        if (held) onThread(withoutHidden(shown, held[0], left), held[1]);
+        if (held) onThread(withoutHidden(judged, held[0], left), held[1]);
       };
       const entry = { again, left };
       reading.add(entry);
@@ -267,7 +282,7 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     },
     peekThread: (threadId) => {
       const thread = client.peekThread(threadId);
-      return thread && withoutHidden(shown, thread);
+      return thread && withoutHidden(judged, thread);
     },
     linkedThreads: async (ref) => {
       const answer = await client.linkedThreads(ref);

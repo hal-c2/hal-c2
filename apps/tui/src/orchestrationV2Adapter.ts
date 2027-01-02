@@ -50,6 +50,7 @@ import { withoutUltrathinkPrefix } from "./models.ts";
 import {
   namedBackgroundTasks,
   onePerWorker,
+  otherTasksOf,
   resumedNotification,
   subagentPreview,
   subagentStop,
@@ -1379,6 +1380,8 @@ export interface TuiSubagent {
   readonly id: string;
   /** The worker's own thread (delegated tasks); null for a provider's in-process subagent. */
   readonly childThreadId: string | null;
+  /** The other tasks it was given in that thread, which news can still be of; absent for none. */
+  readonly otherTaskIds?: ReadonlyArray<string>;
   readonly title: string | null;
   readonly prompt: string;
   readonly driver: string;
@@ -2044,6 +2047,7 @@ export function presentTuiThread(sent: OrchestrationV2ThreadProjection): Orchest
             .map((entry): TuiSubagent => ({
               id: entry.id,
               childThreadId: entry.childThreadId,
+              ...otherTasksOf(entry, projection.subagents),
               title: entry.title,
               prompt: entry.prompt,
               driver: entry.driver,

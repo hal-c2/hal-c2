@@ -1261,6 +1261,39 @@ describe("orchestration V2 TUI presentation", () => {
     expect(awaited([agent("a")], "running", wake("settled_only"))).toBe(1);
   });
 
+  it("lists a worker once, and keeps the ids of the other tasks it was given", () => {
+    const task = (id: string, childThreadId: string | null, status = "completed") => ({
+      id,
+      childThreadId,
+      status,
+      origin: "app_owned",
+      driver: "codex",
+      providerInstanceId: "codex",
+      title: id,
+      prompt: "",
+      model: null,
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: now,
+    });
+    const subagents = [
+      task("first", "w"),
+      task("other", "v"),
+      task("second", "w"),
+      task("follow-up", "w", "running"),
+      task("own-1", null),
+      task("own-2", null),
+    ];
+    const shown = presentTuiThread({ ...projection(), subagents } as never) as TuiThreadExtras;
+    expect(shown.subagents!.map(({ id, otherTaskIds }) => [id, otherTaskIds])).toEqual([
+      ["other", undefined],
+      ["follow-up", ["first", "second"]],
+      ["own-1", undefined],
+      ["own-2", undefined],
+    ]);
+  });
+
   describe("a notice's actions", () => {
     const stopNotice = (runStatus: string, title: string | null = null) => {
       const base = projection();

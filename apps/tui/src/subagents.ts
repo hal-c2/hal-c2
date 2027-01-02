@@ -33,6 +33,18 @@ export function onePerWorker<T extends Task>(tasks: ReadonlyArray<T>): ReadonlyA
   );
 }
 
+/** The other tasks the worker of `task` was given in its thread, which `onePerWorker` leaves out. */
+export function otherTasksOf(
+  task: Task,
+  tasks: ReadonlyArray<Task>,
+): { readonly otherTaskIds?: ReadonlyArray<string> } {
+  const { id: own, childThreadId } = task;
+  const others = tasks.filter((other) => other.childThreadId === childThreadId && other.id !== own);
+  return childThreadId === null || others.length === 0
+    ? {}
+    : { otherTaskIds: others.map(({ id }) => id) };
+}
+
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 
 /**

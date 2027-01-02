@@ -294,7 +294,8 @@ const worked = (status = "completed") => {
     } as never);
   return {
     subagents: [
-      { id: "task-1", ...agent, ...task },
+      // At its follow-up, a task of its own in the same thread; the news is of the one before.
+      { id: "task-3", otherTaskIds: ["task-1"], ...agent, ...task },
       { id: "task-2", ...agent, ...clerk, result: null, workflow },
     ],
     messages: [message("m1", "user", "go", 0)],
