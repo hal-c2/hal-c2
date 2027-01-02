@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { rectOf, regionRows } from "../../features/support/design.ts";
+import { shell } from "../../features/support/fakeClient.ts";
 import { withCleanups } from "../../features/steps.ts";
 import {
   activity,
@@ -18,6 +19,7 @@ import { addItem, startRun, type TurnWorld } from "../../features/support/turnWo
 import { pressKey, resize, settle, snapshot } from "../../features/support/world.ts";
 import { THEME } from "../theme.ts";
 import { approvalForm, type ApprovalAsk } from "./approvalPanel.ts";
+import { threadKey } from "./sidebarState.ts";
 import { plainText } from "./styledText.ts";
 
 const SHORT = "rm -rf build";
@@ -31,9 +33,15 @@ const ask = (over: Partial<ApprovalAsk> = {}): ApprovalAsk => ({
   countText: "2/3",
   title: "Command approval",
   items: [
-    { requestId: "r1", label: "command: git fetch", active: false, failure: "" },
-    { requestId: "r2", label: `command: ${LONG}`, active: true, failure: "Approval failed: gone" },
-    { requestId: "r3", label: "command: npm test", active: false, failure: "" },
+    { requestId: "r1", label: "command: git fetch", active: false, failure: "", ask: "" },
+    {
+      requestId: "r2",
+      label: `command: ${LONG}`,
+      active: true,
+      failure: "Approval failed: gone",
+      ask: "r2",
+    },
+    { requestId: "r3", label: "command: npm test", active: false, failure: "", ask: "" },
   ],
   reason: "It changes files outside the project, which the sandbox does not allow.",
   why: "Full access still asks: your ask rule",
@@ -61,7 +69,7 @@ describe("the approval panel's fit", () => {
     return { form, rows: form.parts.flatMap((part) => plainText(part.text).split("\n")) };
   };
   const everywhere = (said: ApprovalAsk, check: (width: number, room: number) => void) => {
-    for (const width of [33, 47, 73, 94])
+    for (const width of [8, 12, 17, 33, 47, 73, 94])
       for (let room = 0; room <= 24; room += 1) check(width, room);
   };
 
@@ -79,11 +87,13 @@ describe("the approval panel's fit", () => {
     everywhere(ask(), (width, room) => {
       const { form, rows } = draw(ask(), width, room);
       const text = rows.join("\n");
-      expect(form.readable).toBe(room >= 2);
-      expect(text.includes("command: find")).toBe(form.readable);
-      expect(text.includes("⚠ ^S Always")).toBe(form.readable);
-      expect(text.includes("2/3")).toBe(form.readable);
-      expect(text.includes("Make the terminal taller")).toBe(room === 1);
+      // Too few cells for anything after "2/3 command: " are as good as none.
+      if (width >= 33) expect(form.readable).toBe(room >= 2);
+      // The command's first characters, not only what kind of request it is.
+      expect(words(text).includes("command:find")).toBe(form.readable);
+      expect(text.includes("⚠ ^S")).toBe(form.readable);
+      expect(words(text).includes("2/3")).toBe(form.readable);
+      expect(text.startsWith("Make th")).toBe(room > 0 && !form.readable);
     });
   });
 
@@ -347,6 +357,133 @@ describe("an approval on its call's row", () => {
       expect(await snapshot(ctx)).toContain("2/2");
       await pressKey(ctx, "Ctrl+A");
       expect(approved(ctx)).toEqual([["r2", "accept"]]);
+    }),
+  );
+});
+
+describe("an approval the user has not seen, though one like it was", () => {
+  const ask = async (ctx: TurnWorld, command: string, fields: object = {}) => {
+    await addItem(ctx, "command_execution", {
+      id: "call-1",
+      status: "running",
+      input: command,
+      output: "",
+    });
+    await addItem(ctx, "approval_request", {
+      id: "ask-1",
+      status: "waiting",
+      requestId: "r1",
+      requestKind: "command",
+      prompt: command,
+      ...fields,
+    });
+  };
+
+  it(
+    "is not approved for having the id and the command of another thread's",
+    inTerminal(100, 40, async (ctx) => {
+      const [row] = shell().threads;
+      ctx.fake!.emitShell(shell([row, { ...row!, id: "t2", title: "Two" }] as never));
+      await startRun(ctx);
+      await ask(ctx, SHORT);
+      for (let frame = 0; frame < 3; frame += 1) await settle(ctx);
+      expect(await snapshot(ctx)).toContain("Waiting for approval");
+      Object.assign(ctx, { thread: { ...ctx.thread!, id: "t2" }, turns: undefined });
+      // As the MC sends it: there and waiting before any frame.
+      const shown = ctx.app!.captureCharFrame();
+      ctx.host!.dispatch("thread.open", { key: threadKey("t2") });
+      await startRun(ctx);
+      await ask(ctx, SHORT);
+      expect(ctx.app!.captureCharFrame()).toBe(shown);
+      await pressKey(ctx, "Ctrl+A");
+      expect(recorded(ctx, "approve")).toEqual([]);
+      await settle(ctx);
+      await pressKey(ctx, "Ctrl+A");
+      expect(recorded(ctx, "approve").map((call) => call.slice(0, 2))).toEqual([["t2", "r1"]]);
+    }),
+  );
+
+  it(
+    "is in the panel when only its heading is in view, whatever its answers are",
+    inTerminal(80, 24, async (ctx) => {
+      await startRun(ctx);
+      await ask(ctx, `echo ${"cart ".repeat(400)}`, {
+        options: [
+          { decision: "acceptForSession", label: "Always" },
+          { decision: "cancel", label: "Stop" },
+        ],
+      });
+      for (let frame = 0; frame < 3; frame += 1) await settle(ctx);
+      expect(hostState(ctx, "approvals").panel).toBe(true);
+      const { parts } = hostState(ctx, "approvals").form as { parts: Array<{ name: string }> };
+      expect(parts.map(({ name }) => name)).toContain("approval-r1");
+      await pressKey(ctx, "Ctrl+S");
+      expect(approved(ctx)).toEqual([["r1", "acceptForSession"]]);
+    }),
+  );
+});
+
+describe("a waiting call that ends a folded group", () => {
+  it(
+    "has its row, and is not in the panel too",
+    inTerminal(100, 40, async (ctx) => {
+      await startRun(ctx);
+      for (const input of ["ls", "pwd"])
+        await addItem(ctx, "command_execution", { input, output: "ok", exitCode: 0 });
+      await addItem(ctx, "command_execution", { id: "call-1", status: "running", input: SHORT });
+      await addItem(ctx, "approval_request", {
+        status: "waiting",
+        requestId: "r1",
+        requestKind: "command",
+        prompt: SHORT,
+      });
+      for (let frame = 0; frame < 3; frame += 1) await settle(ctx);
+      const screen = await snapshot(ctx);
+      expect(screen).toContain("+2 previous tool calls");
+      expect(screen.split(SHORT)).toHaveLength(2);
+      expect(hostState(ctx, "approvals").panel).toBe(false);
+      await pressKey(ctx, "Ctrl+A");
+      expect(approved(ctx)).toEqual([["r1", "accept"]]);
+    }),
+  );
+});
+
+describe("an approval the panel names beside the selected one", () => {
+  it(
+    "is read on with PgDn, and the keys that are offered follow the selection",
+    inTerminal(100, 20, async (ctx) => {
+      await startRun(ctx);
+      await addItem(ctx, "command_execution", { id: "call-1", status: "running", input: SHORT });
+      for (const [requestId, prompt] of [
+        ["r1", SHORT],
+        ["r2", `echo ${"cart ".repeat(400)}end`],
+      ])
+        await addItem(ctx, "approval_request", {
+          status: "waiting",
+          requestId,
+          requestKind: "command",
+          prompt,
+        });
+      // The panel has every row, so the selected one is on it: the other is named from a row.
+      const { dispatch } = ctx.host!;
+      const { ask } = hostState(ctx, "timeline").approvalAnchors[0];
+      dispatch("approval.rows", { inView: { [ask]: true } });
+      const text = () =>
+        hostState(ctx, "approvals")
+          .form.parts.map((part: { text: never }) => plainText(part.text))
+          .join("\n");
+      const first = text();
+      expect(first).toContain("select it to answer");
+      dispatch("timeline.pageDown");
+      expect(text()).not.toBe(first);
+      dispatch("timeline.pageUp");
+      expect(text()).toBe(first);
+      // With one too short a pane to show, only declining is offered, and that is kept up to date.
+      dispatch("approval.room", { rows: 0 });
+      expect(hostState(ctx, "threadHints").items).toEqual(["^R decline"]);
+      dispatch("approval.room", { rows: 1 });
+      dispatch("approval.next");
+      expect(hostState(ctx, "threadHints").items).toEqual(["^A/^R approve (↑/↓)"]);
     }),
   );
 });

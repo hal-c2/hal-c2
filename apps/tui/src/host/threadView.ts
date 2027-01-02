@@ -18,6 +18,7 @@ import { withoutFileLinks } from "../fileMentions.ts";
 import { TOOL_ICONS } from "../icons.ts";
 import {
   approvalTitle,
+  askKey,
   describeApproval,
   derivePendingApprovals,
   PROVIDER_GONE,
@@ -153,6 +154,8 @@ export interface ThreadViewOptions {
   readonly cellPixels?: () => CellPixels | null;
   /** The rows of the whole terminal. */
   readonly terminalRows?: () => number;
+  /** The approvals (`askKey`) the last frame drew whole; null where nothing draws them. */
+  readonly drawnAsks?: () => ReadonlySet<string> | null;
   /** Whether the open thread's conversation is on the screen, not something in its place. */
   readonly conversationShown?: () => boolean;
   /** The terminal size (the image viewer fills it). */
@@ -539,14 +542,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   // The keys answer what is shown, which news from the MC can change under a press.
   const approvalGuard = createAnswerGuard(options.nowMs);
   const questionGuard = createAnswerGuard(options.nowMs);
-  /** Which waiting calls' rows are whole in view, as the timeline last said; null with no timeline. */
+  /** Which waiting calls' rows (`askKey`) are whole in view, as the timeline last said. */
   let rowsInView: Readonly<Record<string, boolean>> | null = null;
   /** The rows the conversation's pane has for its panels; null with no pane to say. */
   let panelRoom: number | null = null;
-  /** What the panel shows of `approvalOnPanel`: what it does not show, no key approves. */
+  /** What the panel shows of `approvalOnPanel` (an `askKey`), the request its keys answer. */
   let approvalPanel: ApprovalForm | null = null;
   let approvalOnPanel: string | null = null;
-  /** The page of a cut command that is shown, of the request it was turned on. */
+  /** The page of a cut command that is shown, and the `askKey` it was turned on. */
   let commandPage = { key: "", at: 0 };
   let questions: PendingUserInput[] = [];
   /**
@@ -907,7 +910,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     state.set("timeline", timeline);
     shownRow = rowFacts();
     // Paging or a fold moves a request between its row and the panel.
-    const rowed = `${timeline.width}\n${timeline.approvalAnchors.map((anchor) => anchor.requestId).join("\n")}`;
+    const rowed = `${timeline.width}\n${timeline.approvalAnchors.map((anchor) => anchor.ask).join("\n")}`;
     if (rowed !== rowedApprovals) {
       rowedApprovals = rowed;
       publishApprovals();
@@ -1677,13 +1680,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const count = approvals.length;
     const index = Math.min(approvalIndex, Math.max(0, count - 1));
     const active = approvals[index] ?? null;
-    const rowed = new Set(timeline?.approvalAnchors.map((anchor) => anchor.requestId));
     // What the panel says: the requests with no row, and the selected one while its
     // row is off screen, so nothing is answered that cannot be seen.
     const unrowed = approvals.filter(
       (approval) =>
-        !rowed.has(approval.requestId) ||
-        (approval === active && rowsInView?.[approval.requestId] === false),
+        !rowOf(approval) || (approval === active && rowsInView?.[rowOf(approval)!] === false),
     );
     const spoken = active && unrowed.includes(active) ? active : null;
     const said = spoken ? describeApproval(spoken, keyName) : null;
@@ -1695,16 +1696,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const countText = named && count > 1 ? `${approvals.indexOf(named) + 1}/${count}` : "";
     // What kind of permission the selected request wants.
     const title = named ? approvalTitle(named.requestKind) : "";
-    const items = unrowed.map((approval) => ({
-      requestId: approval.requestId,
-      label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
-      active: approval === active,
-      failure: failedApprovals.get(approval.requestId) ?? "",
-    }));
+    const items = unrowed.map((approval) => {
+      const label = `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`;
+      return {
+        requestId: approval.requestId,
+        label,
+        active: approval === active,
+        failure: failedApprovals.get(approval.requestId) ?? "",
+        ask: askKey(detail?.id ?? "", approval, label),
+      };
+    });
     // The answer chords are offered only for the request they would answer.
     const select = keyed(chooseKeys, said ? "select" : "select it to answer").join("");
-    approvalOnPanel = keyOf(spoken);
-    if (commandPage.key !== approvalOnPanel) commandPage = { key: approvalOnPanel ?? "", at: 0 };
+    approvalOnPanel = items.find((item) => item.active)?.ask ?? null;
+    const read = approvalOnPanel ?? items[0]?.ask ?? "";
+    if (commandPage.key !== read) commandPage = { key: read, at: 0 };
     approvalPanel = named
       ? approvalForm(
           {
@@ -1752,6 +1758,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           ? select
           : "",
     });
+    // They offer only what can be answered now.
+    publishHints();
     // Say once why a request cannot be answered.
     if (active?.notResumable && toldGone !== active.requestId) {
       toldGone = active.requestId;
@@ -1976,13 +1984,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const decline = keyName("approval.decline");
     const walk = keyPair(keyName("approval.previous"), keyName("approval.next"));
     // A key that answers nothing now is not offered.
-    const answers =
-      asked && unread(asked) !== null
-        ? keyed(decline, "decline")
-        : keyed(
-            keyPair(keyName("approval.approve"), decline),
-            approvals.length > 1 && walk ? `approve (${walk})` : "approve",
-          );
+    const answers = tooShort()
+      ? keyed(decline, "decline")
+      : keyed(
+          keyPair(keyName("approval.approve"), decline),
+          approvals.length > 1 && walk ? `approve (${walk})` : "approve",
+        );
     const items = [
       ...(plan ? keyed(keyName("plan.implement"), "implement") : []),
       ...(asked ? answers : []),
@@ -1998,7 +2005,6 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const publishInteraction = () => {
     publishApprovals();
     publishUserInput();
-    publishHints();
   };
 
   const setQuestion = (next: Partial<QuestionState>) => {
@@ -2039,13 +2045,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     publishApprovals();
   };
 
-  /** Why `approval` cannot be approved now: what it asks for is not on the screen. Null when it is. */
+  /** The `askKey` of the row that asks for `approval`; undefined without one. */
+  const rowOf = (approval: PendingApproval): string | undefined =>
+    timeline?.approvalAnchors.find(({ requestId }) => requestId === approval.requestId)?.ask;
+
+  /** There is no room to show what the selected request asks for. */
+  const tooShort = (): boolean =>
+    approvalOnPanel === null ? panelRoom === 0 : approvalPanel?.readable === false;
+
+  /** Why the selected request cannot be approved now: the screen does not show it. */
   const unread = (approval: PendingApproval): string | null => {
-    const onPanel = approvalOnPanel === requestKey(approval);
-    if (onPanel ? !approvalPanel?.readable : panelRoom === 0)
-      return `${TOO_SHORT} what it asks for.`;
-    // Its row says it. One the timeline has not drawn yet is not read either.
-    return onPanel || rowsInView === null || rowsInView[approval.requestId]
+    if (options.conversationShown?.() === false)
+      return "Go back to the conversation to read what it asks for.";
+    if (tooShort()) return `${TOO_SHORT} what it asks for.`;
+    const drawn = options.drawnAsks?.() ?? null;
+    return drawn === null || drawn.has(approvalOnPanel ?? rowOf(approval) ?? "")
       ? null
       : "It is shown now: press again to approve it.";
   };
@@ -2060,16 +2074,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     // Declining and stopping need no reading.
     const approves = decision !== "decline" && decision !== "cancel";
-    const held = !approves
-      ? null
-      : options.conversationShown?.() === false
-        ? "Go back to the conversation to read what it asks for."
-        : unread(approval);
+    // A click may have chosen another than the panel holds.
+    if (approves) publishApprovals();
+    const held = approves ? unread(approval) : null;
     if (held !== null) {
       store.setStatus(held, "warning");
-      // A click may have chosen it: the panel shows what its row does not.
       publishTimeline();
-      publishInteraction();
       return;
     }
     const [busy, done, failed] = APPROVAL_STATUS[decision];
@@ -3300,13 +3310,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "approval.rows":
         rowsInView = (payload as { inView: Record<string, boolean> }).inView;
         publishApprovals();
-        publishHints();
         return true;
       // Conversation.qml: the rows its pane has under the thread's header.
       case "approval.room":
         panelRoom = (payload as { rows: number }).rows;
         publishApprovals();
-        publishHints();
         return true;
       // PgUp / PgDn read a command the panel has to cut.
       case "approval.page": {

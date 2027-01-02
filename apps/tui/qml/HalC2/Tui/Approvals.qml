@@ -24,8 +24,10 @@ Rectangle {
 
     Component {
         id: partText
-        Text {
+        // The type that says what it drew of an approval (`drawnAsks.ts`).
+        TimelineText {
             objectName: modelData.name
+            ask: modelData.ask
             height: modelData.rows
             flexShrink: 0
             wrapMode: "none"

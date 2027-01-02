@@ -48,7 +48,7 @@ import { pathLine } from "../controlCharacters.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
-import { approvalTitle, describeApproval, type PendingApproval } from "../approvals.ts";
+import { approvalTitle, askKey, describeApproval, type PendingApproval } from "../approvals.ts";
 import {
   ansi,
   type Palette,
@@ -273,8 +273,8 @@ export interface TimelineLine {
   readonly whole?: boolean;
   /** The addresses in the text that a click on them alone opens here, if they are a commit's. */
   readonly commits?: ReadonlyArray<string>;
-  /** The request this row heads, when it waits for approval. */
-  readonly approval?: string;
+  /** The approval this line asks for, with the rest of its lines: they are drawn as one text. */
+  readonly ask?: ApprovalAnchor;
   /** The call this row heads. */
   readonly call?: string;
   /** The opened call this row heads, and how many rows below it are what it opened into. */
@@ -348,17 +348,15 @@ export interface FoundPlace {
   readonly occurrence: number;
 }
 
-/** A waiting call's row: `line` starts it, `through` has its answers; what it asks for is between. */
+/** A waiting call's row, from its heading to its answers: `ask` is its `askKey`. */
 export interface ApprovalAnchor {
   readonly requestId: string;
-  readonly key: string;
-  readonly line: number;
-  readonly through: number;
+  readonly ask: string;
 }
 
 export interface TimelineState {
   /** The pending approvals drawn on a row, and where; the others show under the timeline. */
-  readonly approvalAnchors: ReadonlyArray<ApprovalAnchor>;
+  readonly approvalAnchors: ReadonlyArray<ApprovalAnchor & { readonly key: string }>;
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
@@ -739,6 +737,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
           (payload as { turnItem?: { mcpApp?: unknown } } | null)?.turnItem?.mcpApp !== undefined,
       ),
     keyName,
+    threadId: detail.id,
     approvalFor: approvalCalls(rows, pending),
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
@@ -1552,6 +1551,7 @@ export const REST_OF_TURN_KEY = "pager:turn";
 interface RowContext {
   readonly commitDiffs: boolean;
   readonly keyName: KeyNameOf;
+  readonly threadId: string;
   /** Pending approvals by the timeline entry of the call each waits on. */
   readonly approvalFor: ReadonlyMap<string, PendingApproval>;
   readonly activeApprovalId: string | null;
@@ -2585,7 +2585,16 @@ function workGroupLines(
   if (hasOverflow && !expanded) {
     const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
     // The count of the folded calls sits beside the latest call, which opens every call.
-    if (hidden > 0) {
+    if (hidden > 0 && shown.at(-1)![0]!.ask) {
+      // A waiting call has its rows to itself.
+      shown.unshift([
+        line(
+          styled(chunk(previousCalls(hidden), { fg: palette.dim })),
+          toggle.action,
+          toggle.payload,
+        ),
+      ]);
+    } else if (hidden > 0) {
       const [latest, ...output] = shown.at(-1)!;
       const count = styled(chunk(previousCalls(hidden), { fg: palette.dim }));
       const row = {
@@ -2680,19 +2689,10 @@ function answeredLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | n
   ];
 }
 
-function approvalAnchors(items: ReadonlyArray<TimelineItem>): ApprovalAnchor[] {
-  return items.flatMap(({ key, lines }) =>
-    lines.flatMap(({ approval: requestId }, line) => {
-      if (requestId === undefined) return [];
-      const answers = lines.findIndex((entry) =>
-        entry.parts?.some(
-          ({ payload }) => (payload as { requestId?: string } | null)?.requestId === requestId,
-        ),
-      );
-      return [{ requestId, key, line, through: Math.max(line, answers) }];
-    }),
+const approvalAnchors = (items: ReadonlyArray<TimelineItem>) =>
+  items.flatMap(({ key, lines }) =>
+    [...new Set(lines.flatMap(({ ask }) => ask ?? []))].map((anchor) => ({ ...anchor, key })),
   );
-}
 
 /**
  * The call each pending request waits on, by entry id. Codex names a request after its
@@ -2871,15 +2871,17 @@ function approvalLines(
       ),
     ),
   ];
+  const ask = { requestId, ask: askKey(ctx.threadId, approval, command) };
+  const asks = (lines: ReadonlyArray<TimelineLine>) => lines.map((each) => ({ ...each, ask }));
   const lines = [
-    { ...heading[0]!, approval: requestId },
+    ...heading,
     ...wrapped(command, palette.text),
     ...[said.reason, said.why].filter(Boolean).flatMap((text) => wrapped(text, palette.dim)),
     ...said.warnings.flatMap((warning) => wrapped(warning.text, palette.warning)),
   ];
-  if (!said.canRespond) return [...lines, ...wrapped(said.problem, palette.error)];
+  if (!said.canRespond) return asks([...lines, ...wrapped(said.problem, palette.error)]);
   if (ctx.answeringApprovals.has(requestId))
-    return [...lines, ...wrapped("Sending your answer…", palette.dim)];
+    return asks([...lines, ...wrapped("Sending your answer…", palette.dim)]);
   const button = (decision: "accept" | "decline", action: string, fg: Palette["text"]) => {
     const option = said.options.find((entry) => entry.decision === decision);
     if (!option) return [];
@@ -2895,16 +2897,18 @@ function approvalLines(
   // Why the last answer did not get there stays until the user gives another.
   const failure = ctx.failedApprovals.get(requestId);
   return [
-    ...lines,
-    ...(failure ? wrapped(failure, palette.error) : []),
-    {
-      ...line(styled()),
-      parts: [
-        { text: styled(chunk("    ")), action: "", payload: null },
-        ...button("accept", "approval.approve", palette.success),
-        ...button("decline", "approval.decline", palette.error),
-      ],
-    },
+    ...asks([
+      ...lines,
+      ...(failure ? wrapped(failure, palette.error) : []),
+      {
+        ...line(styled()),
+        parts: [
+          { text: styled(chunk("    ")), action: "", payload: null },
+          ...button("accept", "approval.approve", palette.success),
+          ...button("decline", "approval.decline", palette.error),
+        ],
+      },
+    ]),
     ...wrapped(said.chords.join(" · "), palette.dim),
   ];
 }

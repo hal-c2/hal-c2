@@ -165,12 +165,14 @@ user dismisses it for that version (`update.notice.dismiss`;
 MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
 
-Nothing is approved that is not on the screen. The layout says what there is
-room for: `Conversation.qml` reports its pane's rows (`approval.room`) and
-`Timeline.qml` which waiting calls' rows are whole in view (`approval.rows`).
-The host fits the panel to those rows (`approvalPanel.ts`, `approvals.form`) and
-asks the same two before it approves, so the keys and the drawing cannot
-disagree. Declining and stopping always work.
+Nothing is approved that the last frame did not draw. Each text that asks for an
+approval carries its `askKey` (thread, request and what it asks for), and
+`drawnAsks.ts` keeps the ones a frame drew whole; approving looks there and
+nowhere else. What is drawn follows the room there is: `Conversation.qml`
+reports its pane's rows (`approval.room`), to which the host fits the panel
+(`approvalPanel.ts`, `approvals.form`), and `Timeline.qml` which waiting calls'
+rows are in view (`approval.rows`), so the panel says the one that is not.
+Declining and stopping always work.
 
 `composer.childRequest` (null when there is none) says that a subagent of the
 open thread waits on the user. A question is named there and its button opens it

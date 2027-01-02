@@ -11,6 +11,8 @@ import OpenTUI
 Item {
     id: row
     property var run: null
+    // Timeline.qml finds a waiting call's rows by it.
+    objectName: run && run.ask ? "ask-" + run.ask : ""
     readonly property var right: run ? run.right : null
     readonly property var image: run ? run.image : null
     readonly property var tiles: run ? run.tiles : null

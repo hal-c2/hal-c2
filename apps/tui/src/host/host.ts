@@ -252,6 +252,8 @@ export interface HostOptions {
   readonly imageProtocol?: InlineImageProtocol | null;
   /** Pixel size of a terminal cell, when the terminal reported it (sizes images). */
   readonly cellPixels?: () => CellPixels | null;
+  /** The approvals the last frame drew (`drawnAsks.ts`): only these can be approved. */
+  readonly drawnAsks?: () => ReadonlySet<string> | null;
   /** Where this device keeps the threads whose alerts it muted (default: this run only). */
   readonly mutedThreads?: MutedThreadsStore;
   /** Where this device keeps how it writes times (default: this run only). */
@@ -700,6 +702,7 @@ export function createHost(given: HostOptions): Host {
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
     offline: () => offline(),
     terminalRows: () => size.rows,
+    drawnAsks: () => options.drawnAsks?.() ?? null,
     // A detail panel too wide to share takes the conversation's place (ShellWindow).
     conversationShown: () => findableThread() !== null && !layout.rightPanel.asMain,
     promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",

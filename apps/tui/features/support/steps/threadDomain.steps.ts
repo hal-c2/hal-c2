@@ -46,6 +46,7 @@ step("the user approved a pending request", async (ctx: DomainWorld) => {
   const reply = deferred();
   ctx.approveReply = reply;
   ctx.respond!.approve = () => reply.promise;
+  await snapshot(ctx);
   await pressKey(ctx, "Ctrl+A");
   expect(recorded(ctx, "approve")).toEqual([["t1", "r1", "accept"]]);
 });

@@ -91,23 +91,28 @@ ScrollView {
     readonly property bool awayFromEnd: timeline.kind === "thread"
         && (!timeline.showingLatest || contentHeight - layoutHeight - contentY > 1)
 
-    // Which waiting calls' rows are in view from their heading to their answers: what is not
-    // is not approved, and the panel under the timeline says the selected one instead. A row the
-    // panel itself pushes out stays out, so the two never alternate. Told to the host only when
-    // it changes.
+    // Which waiting calls' rows are in view from their heading to their answers: the panel
+    // under the timeline says the selected one when it is not. A row the panel itself pushes
+    // out stays out, so the two never alternate. Told to the host only when it changes.
     property var rowsInView: null
+    function askRows(item, ask) {
+        for (const box of item?.children ?? [])
+            for (const text of box.children)
+                if (text.objectName === "ask-" + ask) return { top: item.y + box.y + text.y, rows: text.layoutHeight, lines: text.run.lines.length }
+        return null
+    }
     function checkApprovals() {
         const inView = {}
         for (const anchor of timeline.approvalAnchors) {
             const item = rowItem(anchor.key)
+            const drawn = askRows(item, anchor.ask)
             // Not laid out, new or with the panel in all the rows: what was said of it stands,
             // and this runs again once it is.
-            if (!item || item.layoutHeight <= anchor.through) {
-                if (rowsInView !== null && anchor.requestId in rowsInView) inView[anchor.requestId] = rowsInView[anchor.requestId]
+            if (!drawn || drawn.rows < drawn.lines || item.layoutHeight < drawn.rows) {
+                if (rowsInView !== null && anchor.ask in rowsInView) inView[anchor.ask] = rowsInView[anchor.ask]
                 continue
             }
-            const top = item.y - contentY
-            inView[anchor.requestId] = top + anchor.line >= 0 && top + anchor.through < layoutHeight
+            inView[anchor.ask] = drawn.top >= contentY && drawn.top + drawn.rows <= contentY + layoutHeight
         }
         if (JSON.stringify(inView) === JSON.stringify(rowsInView)) return
         rowsInView = inView

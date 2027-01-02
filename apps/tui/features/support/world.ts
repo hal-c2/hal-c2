@@ -14,6 +14,7 @@ import type { QmlObject } from "opentui-qml";
 import { testQml, type QmlTestApp, type TestQmlOptions } from "opentui-qml/testing";
 
 import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
+import { drawnAsks } from "../../src/host/drawnAsks.ts";
 import { drawnTypes } from "../../src/host/drawnTypes.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
@@ -176,6 +177,7 @@ export async function boot(
     trace: (action, payload) => {
       if (!LAYOUT_REPORTS.has(action)) dispatched.push({ action, payload });
     },
+    drawnAsks: () => (ctx.app ? drawnAsks(ctx.app.renderer) : null),
     promptCursorToEnd: (text) => {
       if (ctx.app) movePromptCursorToEnd(ctx.app.root, text);
     },

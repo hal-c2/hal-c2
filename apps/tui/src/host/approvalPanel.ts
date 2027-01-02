@@ -1,4 +1,4 @@
-import { clip, wrapCells } from "../format.ts";
+import { breakCells, clip, wrapCells } from "../format.ts";
 import type { Palette } from "../theme.ts";
 import { chunk, styled, type ChunkStyle, type StyledText } from "./styledText.ts";
 
@@ -14,6 +14,8 @@ export interface ApprovalAsk {
     readonly label: string;
     readonly active: boolean;
     readonly failure: string;
+    /** Its `askKey`. */
+    readonly ask: string;
   }>;
   readonly reason: string;
   readonly why: string;
@@ -38,6 +40,8 @@ export interface ApprovalForm {
     readonly name: string;
     readonly text: StyledText;
     readonly rows: number;
+    /** The request it asks for, "" for any other text. */
+    readonly ask: string;
   }>;
   /** It shows what the request asks for (its start, when `pages` is more than one). */
   readonly readable: boolean;
@@ -48,6 +52,8 @@ export interface ApprovalForm {
 type Part = ApprovalForm["parts"][number];
 
 const BORDER_ROWS = 2;
+/** The cells of a command a row shows at least. */
+const LEAST_CELLS = 4;
 const cells = (text: string) => Bun.stringWidth(text);
 
 export const TOO_SHORT = "Make the terminal taller to read";
@@ -84,6 +90,7 @@ const part = (name: string, rows: ReadonlyArray<string>, style: ChunkStyle): Par
   name,
   text: styled(chunk(rows.join("\n"), style)),
   rows: rows.length,
+  ask: "",
 });
 
 /** The request the panel is about: the one its keys answer, else the first it names. */
@@ -115,6 +122,7 @@ function wholeParts(
               ask.countText !== "" && chunk(`  ${ask.countText}`, { fg: palette.dim }),
             ),
             rows: 1,
+            ask: "",
           },
         ]
       : []),
@@ -168,6 +176,7 @@ function commandPart(
       ...after,
     ),
     rows: rows.length,
+    ask: item.ask,
   };
 }
 
@@ -183,6 +192,12 @@ function keysRow(ask: ApprovalAsk, select: string, width: number, palette: Palet
   return said === "" ? [] : [part("approvalHint", [clip(said, width)], { fg: palette.dim })];
 }
 
+function tooShort(width: number, room: number, palette: Palette): ApprovalForm {
+  const parts =
+    room < 1 ? [] : [part("approvalTooShort", [clip(TOO_SHORT, width)], { fg: palette.warning })];
+  return { border: false, rows: parts.length, parts, readable: false, pages: 1 };
+}
+
 /** The command in the rows that are left, with the warnings and the keys under it. */
 function cutForm(
   ask: ApprovalAsk,
@@ -196,20 +211,21 @@ function cutForm(
     part(`approvalWarning-${decision}`, [clip(text, width)], { fg: palette.warning }),
   );
   const below = room - warnings.length;
-  if (below < 1) {
-    const parts =
-      room < 1 ? [] : [part("approvalTooShort", [clip(TOO_SHORT, width)], { fg: palette.warning })];
-    return { border: false, rows: parts.length, parts, readable: false, pages: 1 };
-  }
+  if (below < 1) return tooShort(width, room, palette);
   const keys =
     ask.problem === ""
       ? keysRow(ask, ask.answers.length === 0 ? ask.select : "", width, palette)
       : [part("approvalProblem", [clip(ask.problem, width)], { fg: palette.error })];
-  // With a single row the keys stand behind the command.
-  const beside = below === 1 && ask.answerKeys !== "" ? `  ${ask.answerKeys}` : "";
+  // With a single row the keys stand behind the command, and with few cells in it they, then the
+  // key that turns the page, leave them to the command.
+  const roomy = (taken: string) => width - 2 - cells(taken) >= LEAST_CELLS;
+  const keyed = ask.moreKey === "" ? " …" : ` … ${ask.moreKey}`;
+  const behind = `  ${ask.answerKeys}`;
+  const beside = below === 1 && ask.answerKeys !== "" && roomy(keyed + behind) ? behind : "";
+  const mark = roomy(keyed + beside) ? keyed : " …";
   const rows = below === 1 ? 1 : below - keys.length;
   const label = labelOf(item, ask, false);
-  const wide = width - 2 - cells(beside);
+  const wide = Math.max(1, width - 2 - cells(beside));
   const tail = beside === "" ? [] : [chunk(beside, { fg: palette.dim })];
   const under = below === 1 ? [] : keys;
   const whole = wrapCells(label, wide);
@@ -220,10 +236,14 @@ function cutForm(
     return { border: false, rows: rowsOf(parts), parts, readable: true, pages: 1 };
   }
   // What a row gives to the mark is given by every row, so no page loses a word to it.
-  const mark = ask.moreKey === "" ? " …" : ` … ${ask.moreKey}`;
+  const cellsIn = Math.max(1, wide - cells(mark));
   const read = [label, ...cutWarnings.map(({ text }) => text)].flatMap((text) =>
-    wrapCells(text, Math.max(1, wide - cells(mark))),
+    // Read word for word, so every row is filled: a long first word is not left for the next page.
+    text.split("\n").flatMap((line) => breakCells(line, cellsIn, Infinity)),
   );
+  // The kind of request and its place among several are not yet what it asks for.
+  const before = cells(label.slice(0, label.indexOf(": ") + 2));
+  if (rows * cellsIn < before + LEAST_CELLS) return tooShort(width, room, palette);
   const pages = Math.ceil(read.length / rows);
   const at = Math.min(page, pages - 1);
   // The last page is as tall as the others, so turning to it moves nothing.

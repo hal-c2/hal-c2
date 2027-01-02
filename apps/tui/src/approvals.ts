@@ -4,7 +4,7 @@ import type {
   ProviderApprovalOption,
 } from "@hal-c2/contracts";
 
-import { askedAt } from "./requestKey.ts";
+import { askedAt, requestKey } from "./requestKey.ts";
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
@@ -22,6 +22,23 @@ export interface PendingApproval {
   /** The provider process that asked is gone: no answer can reach it. */
   readonly notResumable: boolean;
 }
+
+/**
+ * One request as it is shown: `command` is what it asks for in the words on the screen. Another
+ * thread's, or another command under the same id, is another one.
+ */
+export const askKey = (threadId: string, approval: PendingApproval, command: string): string =>
+  Bun.hash(
+    JSON.stringify([
+      threadId,
+      requestKey(approval),
+      approval.requestKind,
+      command,
+      approval.reason,
+      approval.fullAccessOverride,
+      approval.options,
+    ]),
+  ).toString(36);
 
 /** What a request says about itself, the same on its timeline row and in the panel. */
 export function describeApproval(
